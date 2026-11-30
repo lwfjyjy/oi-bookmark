@@ -169,9 +169,15 @@ impl Plugin for BookmarkPlugin {
                 Event::FileSaved(path) => {
                     paths.insert(path.clone());
                 }
-                // 文件增删、分支切换：哪些书签会受影响不好精确判断，全扫最稳妥。
+                // 文件增删、分支切换：书签 json 可能被外部改写（如切分支），
+                // 这类结构性变化统一标全量扫描，并在循环后让缓存失效。
                 _ => all = true,
             }
+        }
+        // 结构性变化（切分支/文件增删）后，书签文件可能已被外部改写，让缓存失效，
+        // 避免下次保存时拿旧树覆盖当前分支的书签（PR #388 的 P1）。
+        if all {
+            crate::model::invalidate();
         }
         self.scan = if all {
             ScanScope::All
@@ -414,6 +420,90 @@ mod tests {
         let mut plugin = BookmarkPlugin::default();
         assert!(plugin.activate(&host.context("lwf.oi-bookmark")).is_ok());
         assert!(host.subscriptions().is_empty());
+    }
+
+    #[test]
+    fn vcs_change_invalidates_cache_so_save_keeps_other_branch_bookmarks() {
+        // 复现 PR #388 的 P1：分支 A 有书签 A，切到含书签 B 的分支 B 后新增保存 C，
+        // 不能把旧树（A）写回覆盖掉 B。收到 vcs-changed 时必须让缓存失效。
+        let host = MockHost::install().with_capabilities(&[
+            "project.read",
+            "project.write",
+            "editor.read",
+            "storage",
+            "events",
+        ]);
+        host.set_project_root(Some("/proj"));
+        host.open_editor("/proj/a.rs", "rust", "fn main() {}\n", &[(0, 0, 0, 0)]);
+
+        // 分支 A：写入书签 A（同时建立内存缓存基线）。
+        let mut plugin = BookmarkPlugin::default();
+        add(&mut plugin, &host, "书签A", "");
+        assert_eq!(Store::load("/proj").count_bookmarks(), 1);
+
+        // 模拟切到分支 B：git 把磁盘上的书签文件换成了只有「书签B」的内容。
+        let branch_b = r#"{"next_id":1,"nodes":[{"id":0,"name":"默认","kind":"group","children":[{"id":0,"name":"书签B","kind":"bookmark","path":"/proj/a.rs","line":5,"anchor":"fn other() {}"}]}]}"#;
+        host.add_file(".openidea/oi-bookmark.json", branch_b);
+
+        // 若没有事件：缓存仍是分支 A 的旧树，新增保存会把 B 覆盖成 A+C（bug）。
+        // 收到 vcs-changed 后应失效缓存 → 读到 B，新增 C 得 B+C。
+        plugin.handle_events(
+            &[openidea_plugin::Event::VcsChanged("/proj".into())],
+            &host.invocation(),
+        );
+        add(&mut plugin, &host, "书签C", "");
+
+        let names: Vec<String> = Store::load("/proj")
+            .nodes()
+            .iter()
+            .flat_map(|g| g.children.iter().map(|c| c.name.clone()))
+            .collect();
+        assert!(names.contains(&"书签B".to_string()), "B 应保留：{names:?}");
+        assert!(names.contains(&"书签C".to_string()), "C 应新增：{names:?}");
+        assert!(
+            !names.contains(&"书签A".to_string()),
+            "A 属分支 A，不应残留：{names:?}"
+        );
+    }
+
+    #[test]
+    fn refuses_to_save_when_file_changed_externally() {
+        // 磁盘被外部改过（内容与缓存基线不同）时，保存必须拒绝覆盖并提示，而不是静默写回旧树。
+        let host = MockHost::install().with_capabilities(&[
+            "project.read",
+            "project.write",
+            "editor.read",
+            "storage",
+        ]);
+        host.set_project_root(Some("/proj"));
+        host.open_editor("/proj/a.rs", "rust", "fn main() {}\n", &[(0, 0, 0, 0)]);
+        let mut plugin = BookmarkPlugin::default();
+        add(&mut plugin, &host, "书签A", "");
+
+        // 外部（如切分支）把文件改成别的书签，但没收到事件、缓存仍为 A。
+        let external = r#"{"next_id":1,"nodes":[{"id":0,"name":"默认","kind":"group","children":[{"id":0,"name":"外部","kind":"bookmark","path":"/proj/a.rs","line":0,"anchor":"fn main() {}"}]}]}"#;
+        host.add_file(".openidea/oi-bookmark.json", external);
+
+        // 再新增一个书签：应被拒绝（返回错误并提示），且磁盘仍是外部内容、没被旧树覆盖。
+        plugin.create_bookmark(&host.invocation(), None).unwrap();
+        let draft = plugin.draft.as_mut().unwrap();
+        draft.name = "书签C".into();
+        assert!(plugin.save_draft(&host.invocation()).is_err());
+        // 磁盘上不应出现旧树里的「书签A」被写回覆盖。
+        let reloaded = Store::reload("/proj");
+        let names: Vec<String> = reloaded
+            .nodes()
+            .iter()
+            .flat_map(|g| g.children.iter().map(|c| c.name.clone()))
+            .collect();
+        assert!(
+            names.contains(&"外部".to_string()),
+            "应保留外部内容：{names:?}"
+        );
+        assert!(
+            !names.contains(&"书签A".to_string()),
+            "不应把旧树 A 写回：{names:?}"
+        );
     }
 
     #[test]

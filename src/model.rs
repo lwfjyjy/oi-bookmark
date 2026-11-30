@@ -29,6 +29,15 @@ fn read_project_file(root: &str) -> Option<String> {
     host::project_of(root)?.read_file(STORE_FILE).ok()
 }
 
+/// 按回退顺序读出当前持久化的书签原文（新文件 → 旧文件 → 旧 KV）。
+/// `reload` 与保存前的核对都用它，保证两边基准一致。
+fn read_source_text(root: &str) -> Option<String> {
+    read_project_file(root)
+        .or_else(|| host::project_of(root).and_then(|p| p.read_file(LEGACY_STORE_FILE).ok()))
+        .or_else(|| host::storage::get(&key(root)).ok().flatten())
+        .or_else(|| host::storage::get(&legacy_key(root)).ok().flatten())
+}
+
 /// 节点类型：分组或书签。
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -151,30 +160,39 @@ pub struct Store {
     legacy_groups: Vec<LegacyGroup>,
 }
 
-/// 内存缓存：记住某项目上次载入的书签清单（解析结果）。
+/// 内存缓存：记住某项目上次载入的书签清单（解析结果）+ 读入时的磁盘原文。
 ///
-/// 编辑器每次显示书签图标都会问一次（provider 有 50ms 红线）。该 json 被 git 忽略、
-/// 只有插件自己增删改书签时才会变，所以「平时不读盘」——命中缓存直接返回，一次盘都不读。
+/// 编辑器每次显示书签图标都会问一次（provider 有 50ms 红线），所以「平时不读盘」——
+/// 命中缓存直接返回，一次盘都不读。
 ///
-/// 何时更新：①自己 `save` 后同步缓存；②`reload`（刷新按钮 / 插件重新激活）时强制重读。
+/// 何时更新：①自己 `save` 后同步缓存；②`reload`（刷新按钮 / 插件重新激活）时强制重读；
+/// ③收到文件/分支变化事件时 `invalidate` 失效（避免切分支后用旧树覆盖新分支的书签）。
 /// 不设过期时间——插件闲置 5 分钟会被宿主回收，内存（含本缓存）随之释放。
 struct Cache {
     root: String,
     store: Store,
+    /// 读入时磁盘上的原文；保存前用它比对，发现被外部改过就不覆盖。
+    text: String,
 }
 
 thread_local! {
     static CACHE: std::cell::RefCell<Option<Cache>> = const { std::cell::RefCell::new(None) };
 }
 
-/// 记住某项解析结果。
-fn cache_put(root: &str, store: &Store) {
+/// 记住某项解析结果及其磁盘原文。
+fn cache_put(root: &str, store: &Store, text: &str) {
     CACHE.with(|c| {
         *c.borrow_mut() = Some(Cache {
             root: root.to_string(),
             store: store.clone(),
+            text: text.to_string(),
         });
     });
+}
+
+/// 让缓存失效——下次 `load` 会重新读盘（用于收到文件/VCS 变化事件时，防止旧树覆盖）。
+pub(crate) fn invalidate() {
+    CACHE.with(|c| *c.borrow_mut() = None);
 }
 
 impl Store {
@@ -189,13 +207,26 @@ impl Store {
         cached.unwrap_or_else(|| Self::reload(root))
     }
 
+    /// 保存前核对：若磁盘已被外部改过（与缓存里读入的原文不同），返回 `false`。
+    /// 项目未打开或没有缓存时一律返回 `true`（无从比对，按原样写）。
+    pub fn still_fresh(root: &str) -> bool {
+        let baseline = CACHE.with(|c| {
+            c.borrow()
+                .as_ref()
+                .filter(|cache| cache.root == root)
+                .map(|cache| cache.text.clone())
+        });
+        match baseline {
+            // 有缓存才比对：现在读到的原文与读入时一致，说明没人动过，可以安全覆盖。
+            Some(text) => read_source_text(root).as_deref() == Some(text.as_str()),
+            // 没有基线（首次写入）：直接放行。
+            None => true,
+        }
+    }
+
     /// 强制重新读盘并刷新缓存——供「刷新按钮」和插件重新激活时调用（外部改动靠它拉齐）。
     pub fn reload(root: &str) -> Self {
-        // 先读新路径；再读改名前的旧文件；最后读旧版插件 KV（平滑迁移，老书签不丢）。
-        let text = read_project_file(root)
-            .or_else(|| host::project_of(root).and_then(|p| p.read_file(LEGACY_STORE_FILE).ok()))
-            .or_else(|| host::storage::get(&key(root)).ok().flatten())
-            .or_else(|| host::storage::get(&legacy_key(root)).ok().flatten());
+        let text = read_source_text(root);
 
         let mut store = text
             .clone()
@@ -242,8 +273,8 @@ impl Store {
         }
         // 记住这次的解析结果，下次 load 命中缓存即可直接返回、不再读盘。
         // 只缓存来自文件的原文；若本次是空/回落数据（无原文）则不缓存，避免把空清单固化。
-        if text.is_some() {
-            cache_put(root, &store);
+        if let Some(text) = &text {
+            cache_put(root, &store, text);
         }
         store
     }
@@ -261,8 +292,10 @@ impl Store {
             // 没有 project.write 权限等情况下回退旧 KV，功能仍可用。
             let _ = host::storage::set(&key(root), &text);
         }
-        // 刚写下的就是最新的，同步进缓存，避免下次 load 再读盘解析。
-        cache_put(root, self);
+        // 刚写下的就是最新的，同步进缓存作新基线；基线取「刚写完后实际能读回的原文」，
+        // 这样即使这次落到了 KV（没 project.write 权限），下次核对也不会误判为被外部改过。
+        let baseline = read_source_text(root).unwrap_or(text);
+        cache_put(root, self, &baseline);
     }
 
     pub fn new_id(&mut self) -> u64 {

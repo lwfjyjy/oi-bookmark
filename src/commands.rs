@@ -18,6 +18,20 @@ impl BookmarkPlugin {
             .root()
     }
 
+    /// 写操作前读取书签：若磁盘已被外部改过（如切分支、别的工具改动），
+    /// 不拿内存里的旧树覆盖，改为重新读盘并提示用户重做本次操作。
+    fn fresh_store(&mut self, ctx: &Invocation, root: &str) -> Result<Store, Error> {
+        if !Store::still_fresh(root) {
+            // 外部已更新：强制重读当前磁盘内容（刷新面板与缓存），本次写操作放弃。
+            let _ = Store::reload(root);
+            self.refresh(ctx, false);
+            return Err(failed(
+                "书签文件已被外部修改（可能切换了分支），已重新加载，请重做刚才的操作",
+            ));
+        }
+        Ok(Store::load(root))
+    }
+
     /// 新建书签：取当前编辑器光标所在行；`parent` 是选中的父节点。
     pub(crate) fn create_bookmark(
         &mut self,
@@ -94,13 +108,14 @@ impl BookmarkPlugin {
         {
             return Err(failed("书签名不能为空"));
         }
+        let root = Self::root(ctx)?;
+        // 先核对磁盘、确认没被外部改过，再取走草稿；否则冲突时会把填好的表单弄丢。
+        let mut store = self.fresh_store(ctx, &root)?;
         let Some(draft) = self.draft.take() else {
             return Ok(None);
         };
         let name = draft.name.trim().to_owned();
         let desc = draft.desc.trim().to_owned();
-        let root = Self::root(ctx)?;
-        let mut store = Store::load(&root);
         // 下拉框存的是路径名；找不到就当根目录。
         let parent = store.id_for_path(&draft.parent);
         match draft.id {
@@ -166,7 +181,7 @@ impl BookmarkPlugin {
         if name.is_empty() {
             return Err(failed("分组名称不能为空"));
         }
-        let mut store = Store::load(&root);
+        let mut store = self.fresh_store(ctx, &root)?;
         store.add_group(&name, parent);
         store.save(&root);
         self.refresh(ctx, false);
@@ -181,7 +196,7 @@ impl BookmarkPlugin {
     ) -> Result<Option<String>, Error> {
         let root = Self::root(ctx)?;
         let (_, id) = parse_key(key).ok_or_else(|| failed("无效的条目"))?;
-        let mut store = Store::load(&root);
+        let mut store = self.fresh_store(ctx, &root)?;
         let node = store
             .find_node_mut(id)
             .ok_or_else(|| failed("条目不存在"))?;
@@ -208,7 +223,7 @@ impl BookmarkPlugin {
     ) -> Result<Option<String>, Error> {
         let root = Self::root(ctx)?;
         let (_, id) = parse_key(key).ok_or_else(|| failed("无效的条目"))?;
-        let mut store = Store::load(&root);
+        let mut store = self.fresh_store(ctx, &root)?;
         // 已在边界时给出提示，避免用户以为点了没反应。
         if !store.reorder_sibling(id, up) {
             return Err(failed(if up {
@@ -230,7 +245,7 @@ impl BookmarkPlugin {
     ) -> Result<Option<String>, Error> {
         let root = Self::root(ctx)?;
         let (kind, id) = parse_key(key).ok_or_else(|| failed("无效的条目"))?;
-        let mut store = Store::load(&root);
+        let mut store = self.fresh_store(ctx, &root)?;
         if kind == 'g' && store.group_count() <= 1 {
             return Err(failed("至少要保留一个分组"));
         }
@@ -304,7 +319,7 @@ impl BookmarkPlugin {
             return Ok(None);
         }
 
-        let mut store = Store::load(&root);
+        let mut store = self.fresh_store(ctx, &root)?;
         let count = marks.len();
         let mut imported = 0;
         // 先索引旧书签，再记录本次导入的位置；同一位置仍由首条记录占用。

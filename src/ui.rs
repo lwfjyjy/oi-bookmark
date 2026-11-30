@@ -5,12 +5,16 @@
 
 use crate::editor::placed_line;
 use crate::model::{Node, Store, parse_key};
-use crate::{BookmarkPlugin, Draft, ScanScope, VIEW_ID};
+use crate::{BookmarkPlugin, Draft, PLUGIN_NAME, ScanScope, VIEW_ID};
 use openidea_plugin::views::{
     Body, Button, Field, FieldValue, TreeItem, View, ViewEvent, Viewport, Views,
 };
-use openidea_plugin::{Error, Invocation, host};
+use openidea_plugin::{Error, Invocation, NotificationLevel, host};
 use std::collections::{HashMap, HashSet};
+
+/// 书签文件建议加入 .gitignore 的完整说明：既作提示按钮的悬浮 title，也作点击后的通知正文。
+const GITIGNORE_HINT: &str =
+    "建议把 .openidea/oi-bookmark.json 加入 .gitignore，避免切换分支时书签文件被覆盖";
 
 /// 找出「失效书签」：锚点在对应文件里已找不到（多半是切到了别的分支、或该行代码被改）。
 /// 空锚点书签按行号显示，永远不算失效。
@@ -145,6 +149,9 @@ fn tree_view(store: &Store, collapsed: &HashSet<String>, missing: &HashSet<u64>)
         .button(Button::new("refresh", "刷新").icon("refresh"))
         .button(Button::new("collapse-all", "全部收起").icon("collapse-all"))
         .button(Button::new("expand-all", "全部展开").icon("expand-all"))
+        // 提示按钮：图标占位，label 是完整说明（宿主会把 label 渲染成鼠标悬浮的 title）。
+        // 点一下也能弹出完整提示，方便看不到悬浮提示时查看。
+        .button(Button::new("gitignore-hint", GITIGNORE_HINT).icon("info"))
         .status(&format!("{total} 个书签"))
 }
 
@@ -239,6 +246,10 @@ impl Views for BookmarkPlugin {
                 "expand-all" => {
                     self.collapsed.clear();
                     host::refresh_view(VIEW_ID);
+                }
+                // 提示按钮：弹出完整说明（鼠标悬浮提示之外的兜底查看方式）。
+                "gitignore-hint" => {
+                    host::notify(NotificationLevel::Info, PLUGIN_NAME, GITIGNORE_HINT);
                 }
                 _ => {}
             },
