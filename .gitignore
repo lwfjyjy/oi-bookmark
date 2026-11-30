@@ -1,0 +1,13 @@
+/target
+/dist
+/.cargo-home
+/.openidea
+.DS_Store
+findings.md
+.planning
+progress.md
+task_plan.md
+rust_out.wasm
+*.oiplugin
+
+

@@ -1,0 +1,169 @@
+id = "lwf.oi-bookmark"
+name = "oi-bookmark"
+version = "0.3.11"
+description = "分组书签：在代码行尾与行号槽标记书签，从侧边树面板一键跳转。"
+authors = ["lwf"]
+license = "MIT"
+icon = "icons/bookmark.svg"
+categories = ["tools"]
+engines.openidea = "^1.6"
+
+wasm = "dist/plugin.wasm"
+
+# 按需加载：显示「书签」视图、打开对应语言文件、执行命令时激活；
+# 另外订阅文档改动/文件保存/文件变化/分支切换事件，让书签树的「失效」标记随编辑实时刷新
+# （on-event 会在启动时即订阅对应事件，事件到来时激活插件）。
+activation = [
+    "on-view:bookmarks",
+    "on-language:*",
+    "on-event:document-changed",
+    "on-event:file-saved",
+    "on-event:files-changed",
+    "on-event:vcs-changed",
+]
+
+[capabilities]
+# project.read：读项目文件、设置行尾装饰、跳转定位
+# project.write：把书签存到项目内 .openidea/oi-bookmark.json（跟着项目走）
+# editor.read：读当前编辑器文本与光标位置
+# storage：仅用于迁移/回退读取旧版插件级书签数据
+required = ["project.read", "project.write", "editor.read", "storage"]
+# ide.commands：重开当前标签页以刷新装订区图标（可选，未授权时自动降级）
+# events：订阅文档改动/文件保存/分支切换，实时刷新书签树的「失效」标记（可选，未授权时仅手动刷新）
+optional = ["ide.commands", "events"]
+
+[[contributes.commands]]
+id = "create-bookmark"
+title = "新增书签"
+category = "oi-bookmark"
+icon = "icons/bookmark.svg"
+
+[[contributes.commands]]
+id = "new-group"
+title = "新建分组"
+category = "oi-bookmark"
+
+[[contributes.commands]]
+id = "rename-item"
+title = "重命名"
+category = "oi-bookmark"
+
+[[contributes.commands]]
+id = "delete-item"
+title = "删除"
+category = "oi-bookmark"
+
+[[contributes.commands]]
+id = "move-item-up"
+title = "上移"
+category = "oi-bookmark"
+
+[[contributes.commands]]
+id = "move-item-down"
+title = "下移"
+category = "oi-bookmark"
+
+[[contributes.commands]]
+id = "jump-to-bookmark"
+title = "跳转到书签"
+category = "oi-bookmark"
+
+[[contributes.commands]]
+id = "import-bookmarks"
+title = "导入 Bookmark-X 书签文件"
+category = "oi-bookmark"
+
+[[contributes.commands]]
+id = "edit-bookmark"
+title = "编辑书签"
+category = "oi-bookmark"
+
+[[contributes.commands]]
+id = "bookmark-actions"
+title = "书签操作"
+category = "oi-bookmark"
+
+# 默认快捷键：Windows/Linux 用 Shift+Alt+D；macOS 用 Ctrl+Shift+Alt+D
+# （Option+Shift+D 在 mac 上会输入特殊字符，导致按键不触发）。
+[[contributes.keymaps]]
+command = "create-bookmark"
+key = "Shift+Alt+D"
+mac = "Ctrl+Shift+Alt+D"
+
+# 编辑器正文右键：一级菜单「新增书签」（已有书签的行会自动转成编辑，不会重复添加）。
+[[contributes.menus]]
+menu = "editor.context"
+command = "create-bookmark"
+
+# 主菜单「工具」里的入口。
+[[contributes.menus]]
+menu = "tools"
+command = "create-bookmark"
+
+[[contributes.menus]]
+menu = "tools"
+command = "new-group"
+
+[[contributes.menus]]
+menu = "tools"
+command = "import-bookmarks"
+
+# 树条目右键菜单：分组可新建书签/重命名/删除，书签可跳转/重命名/删除。
+# 命令会收到条目 key 作为参数（g:<id> 或 b:<id>）。
+[[contributes.menus]]
+menu = "viewItem.context"
+view = "bookmarks"
+command = "create-bookmark"
+when = "viewItemKind == g"
+
+[[contributes.menus]]
+menu = "viewItem.context"
+view = "bookmarks"
+command = "jump-to-bookmark"
+when = "viewItemKind == b"
+
+[[contributes.menus]]
+menu = "viewItem.context"
+view = "bookmarks"
+command = "edit-bookmark"
+when = "viewItemKind == b"
+
+[[contributes.menus]]
+menu = "viewItem.context"
+view = "bookmarks"
+command = "rename-item"
+
+[[contributes.menus]]
+menu = "viewItem.context"
+view = "bookmarks"
+command = "delete-item"
+
+# 调整同级顺序（上移/下移）：分组和书签都可操作，只在本层级内交换相邻兄弟。
+[[contributes.menus]]
+menu = "viewItem.context"
+view = "bookmarks"
+command = "move-item-up"
+
+[[contributes.menus]]
+menu = "viewItem.context"
+view = "bookmarks"
+command = "move-item-down"
+
+# 右侧工具窗口：书签树。
+[[contributes.views]]
+id = "bookmarks"
+title = "书签"
+icon = "icons/bookmark.svg"
+location = "right"
+
+# 行号槽书签标记：用插件自带的实心青绿书签（icons/bookmark-gutter.svg），让行号槽书签一眼可与
+# IDE 的橙色书签及其他书签插件区分开；不再回退到内置的橙黄「bookmark」图标。
+# 注意：路径需与 src/editor.rs 的 GUTTER_ICON 常量保持一致。
+[[contributes.markerIcons]]
+id = "bookmark"
+icon = "icons/bookmark-gutter.svg"
+
+# 行号槽书签按钮：已加书签的行显示书签图标，点击图标弹出「编辑/删除/跳转」菜单。
+[[contributes.providers]]
+kinds = ["gutter-actions", "line-markers"]
+languages = ["*"]
