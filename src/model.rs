@@ -31,7 +31,7 @@ fn read_project_file(root: &str) -> Option<String> {
 
 /// 按回退顺序读出当前持久化的书签原文（新文件 → 旧文件 → 旧 KV）。
 /// `reload` 与保存前的核对都用它，保证两边基准一致。
-fn read_source_text(root: &str) -> Option<String> {
+pub(crate) fn read_source_text(root: &str) -> Option<String> {
     read_project_file(root)
         .or_else(|| host::project_of(root).and_then(|p| p.read_file(LEGACY_STORE_FILE).ok()))
         .or_else(|| host::storage::get(&key(root)).ok().flatten())

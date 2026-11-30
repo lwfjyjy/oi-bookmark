@@ -59,7 +59,7 @@ impl BookmarkPlugin {
         if let Some((mark, _)) =
             placements(doc.text.lines(), &marks).find(|(_, placed)| *placed == line)
         {
-            return self.open_bookmark_draft(&store, mark);
+            return self.open_bookmark_draft(&root, &store, mark);
         }
 
         // 默认名：行内容（过长截断）；空行时用文件名。
@@ -86,6 +86,8 @@ impl BookmarkPlugin {
             path,
             line,
             anchor: text,
+            base_text: None,
+            base_path: String::new(),
         });
         self.reveal_draft()?;
         Ok(None)
@@ -109,6 +111,33 @@ impl BookmarkPlugin {
             return Err(failed("书签名不能为空"));
         }
         let root = Self::root(ctx)?;
+        // 编辑已有书签：先核对「这张表单还属不属于当初那个书签版本」。
+        // 若中途切了分支 / 文件被外部改写，同 id 可能已是另一个书签，
+        // 此时绝不能把旧表单内容静默写上去，要作废表单并提示重新打开。
+        if let Some(draft) = self.draft.as_ref() {
+            if let Some(id) = draft.id {
+                let stale = match &draft.base_text {
+                    // 有基线：当前磁盘原文与打开时不同 → 文件被外部改过（含切分支）。
+                    Some(base) => {
+                        crate::model::read_source_text(&root).as_deref() != Some(base.as_str())
+                    }
+                    // 没有基线（打开时读不到盘）：无从比对，只能靠下面的身份核对。
+                    None => false,
+                };
+                // 再核对身份：同 id 的书签现在是否仍指向当初那个文件；指向变了说明换了书签。
+                let identity_changed = Store::load(&root)
+                    .find_bookmark(id)
+                    .map(|node| node.path != draft.base_path)
+                    .unwrap_or(false);
+                if stale || identity_changed {
+                    self.draft = None;
+                    self.refresh(ctx, false);
+                    return Err(failed(
+                        "这份书签表单已失效（书签文件被外部修改，可能切换了分支），已放弃保存，请重新打开书签再编辑",
+                    ));
+                }
+            }
+        }
         // 先核对磁盘、确认没被外部改过，再取走草稿；否则冲突时会把填好的表单弄丢。
         let mut store = self.fresh_store(ctx, &root)?;
         let Some(draft) = self.draft.take() else {
@@ -390,11 +419,18 @@ impl BookmarkPlugin {
                     .ok_or_else(|| failed("这一行没有书签"))?
             }
         };
-        self.open_bookmark_draft(&store, mark)
+        self.open_bookmark_draft(&root, &store, mark)
     }
 
-    fn open_bookmark_draft(&mut self, store: &Store, mark: &Node) -> Result<Option<String>, Error> {
-        self.draft = Some(Draft::from_node(store, mark));
+    fn open_bookmark_draft(
+        &mut self,
+        root: &str,
+        store: &Store,
+        mark: &Node,
+    ) -> Result<Option<String>, Error> {
+        // 记下此刻磁盘原文作为基线，保存时据此判断这张表单是否已过期（如中途切了分支）。
+        let base_text = crate::model::read_source_text(root);
+        self.draft = Some(Draft::from_node(store, mark, base_text));
         self.reveal_draft()?;
         Ok(None)
     }

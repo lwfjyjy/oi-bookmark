@@ -39,11 +39,18 @@ pub(crate) struct Draft {
     pub path: String,
     pub line: u32,
     pub anchor: String,
+    /// 打开编辑表单时该书的「文件基线」：当时书签文件的原文（读不到为空）。
+    /// 保存时若当前磁盘原文与它不一致，说明草稿已过期，不能静默写回。
+    pub base_text: Option<String>,
+    /// 打开编辑表单时该 id 对应的书签指向的文件（用于识别「同 id 换了书签」）。
+    pub base_path: String,
 }
 
 impl Draft {
     /// 由已有书签生成编辑草稿；父节点路径取自 store（找不到即为根目录）。
-    pub(crate) fn from_node(store: &Store, mark: &Node) -> Self {
+    /// 顺带记下当时书签文件的原文（`base_text`）与该节点指向的文件（`base_path`），
+    /// 供保存时核对「草稿是否仍属于当初那个书签版本」。
+    pub(crate) fn from_node(store: &Store, mark: &Node, base_text: Option<String>) -> Self {
         Self {
             id: Some(mark.id),
             parent: store
@@ -55,6 +62,8 @@ impl Draft {
             path: mark.path.clone(),
             line: mark.line,
             anchor: mark.anchor.clone(),
+            base_text,
+            base_path: mark.path.clone(),
         }
     }
 }
@@ -504,6 +513,52 @@ mod tests {
             !names.contains(&"书签A".to_string()),
             "不应把旧树 A 写回：{names:?}"
         );
+    }
+
+    #[test]
+    fn stale_edit_draft_is_refused_after_branch_switch() {
+        // 复现 PR #388 [P2]：分支 A 打开 id=2 书签的编辑表单 → 切到分支 B（id=2 是另一个书签）
+        // → 保存原表单。必须作废表单并提示，绝不能把 A 的编辑静默写到 B 上。
+        let host = MockHost::install().with_capabilities(&[
+            "project.read",
+            "project.write",
+            "editor.read",
+            "storage",
+            "events",
+        ]);
+        host.set_project_root(Some("/proj"));
+        host.open_editor("/proj/a.rs", "rust", "fn a() {}\n", &[(0, 0, 0, 0)]);
+
+        // 分支 A：一个 id=2 的书签，指向 a.rs。
+        let branch_a = r#"{"next_id":2,"nodes":[{"id":0,"name":"默认","kind":"group","children":[{"id":2,"name":"书签A","kind":"bookmark","path":"/proj/a.rs","line":0,"anchor":"fn a() {}"}]}]}"#;
+        host.add_file(".openidea/oi-bookmark.json", branch_a);
+        let mut plugin = BookmarkPlugin::default();
+        // 打开 id=2 的编辑表单（此时基线 = 分支 A 的原文）。
+        plugin
+            .edit_bookmark(&host.invocation(), Some("b:2"))
+            .unwrap();
+        let draft = plugin.draft.as_mut().unwrap();
+        draft.name = "A的新名字".into();
+        draft.desc = "A的新备注".into();
+
+        // 切到分支 B：磁盘换成另一个 id=2 的书签，指向 b.rs，带原备注。
+        let branch_b = r#"{"next_id":2,"nodes":[{"id":0,"name":"默认","kind":"group","children":[{"id":2,"name":"书签B","kind":"bookmark","path":"/proj/b.rs","line":0,"anchor":"fn b() {}","desc":"Critical notes on branch B"}]}]}"#;
+        host.add_file(".openidea/oi-bookmark.json", branch_b);
+        plugin.handle_events(
+            &[openidea_plugin::Event::VcsChanged("/proj".into())],
+            &host.invocation(),
+        );
+
+        // 保存原表单：应被拒绝（表单已失效），B 保持原样。
+        assert!(
+            plugin.save_draft(&host.invocation()).is_err(),
+            "切分支后保存旧表单应被拒绝"
+        );
+        assert!(plugin.draft.is_none(), "失效表单应被作废");
+        let b = Store::reload("/proj").find_bookmark(2).cloned().unwrap();
+        assert_eq!(b.path, "/proj/b.rs", "B 仍应指向 b.rs");
+        assert_eq!(b.name, "书签B", "B 的名字不应被 A 表单覆盖");
+        assert_eq!(b.desc, "Critical notes on branch B", "B 的备注不应丢失");
     }
 
     #[test]
