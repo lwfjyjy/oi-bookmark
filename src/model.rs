@@ -707,7 +707,10 @@ mod tests {
             r#"{"next_id":9,"nodes":[{"id":1,"name":"默认","kind":"group","children":[{"id":2,"name":"外部","kind":"bookmark","path":"/proj/a.rs","line":1,"anchor":"fn b() {"}]}]}"#,
         );
         // 未刷新前：缓存仍是旧的（盘上已改但没重读）。
-        assert_eq!(Store::load("/proj").mark_at("/proj/a.rs", 3).unwrap().name, "书签");
+        assert_eq!(
+            Store::load("/proj").mark_at("/proj/a.rs", 3).unwrap().name,
+            "书签"
+        );
         // 强制重读（刷新按钮 / 重新激活）后才看到外部改动。
         let reloaded = Store::reload("/proj");
         assert_eq!(reloaded.count_bookmarks(), 1);

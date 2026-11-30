@@ -37,10 +37,7 @@ fn active_file(ctx: &Invocation) -> Option<(String, Option<u32>)> {
     if let Some(editor) = ctx.editor() {
         return Some((editor.path(), Some(cursor_line(&editor))));
     }
-    let active = host::open_editors()
-        .ok()?
-        .into_iter()
-        .find(|e| e.active)?;
+    let active = host::open_editors().ok()?.into_iter().find(|e| e.active)?;
     Some((active.path, None))
 }
 

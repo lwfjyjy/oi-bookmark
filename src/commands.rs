@@ -3,10 +3,10 @@
 //! 这些方法都挂在 `BookmarkPlugin` 上，供 `lib.rs` 的命令分发与 `ui.rs` 的面板按钮调用。
 //! 数据一律读写 `model::Store`（项目内 `.openidea/oi-bookmark.json`）。
 
-use crate::model::{Kind, Node, Store, parse_key};
 use crate::editor::{cursor_line, placed_line, placements};
-use crate::{BookmarkPlugin, Draft, PLUGIN_NAME, ScanScope, VIEW_ID, current_paths, failed};
+use crate::model::{Kind, Node, Store, parse_key};
 use crate::oi_bookmark;
+use crate::{BookmarkPlugin, Draft, PLUGIN_NAME, ScanScope, VIEW_ID, current_paths, failed};
 use openidea_plugin::{Error, Invocation, NotificationLevel, PickItem, host};
 use std::collections::HashSet;
 
@@ -357,10 +357,13 @@ impl BookmarkPlugin {
         let store = Store::load(&root);
         // 书签 id 可能来自两处：树右键菜单传 "b:<id>"，行号槽操作菜单传纯数字。
         // 两种都认；都没有时沿用编辑器菜单的原始行号查找，不改变现有匹配规则。
-        let mark = match arg.and_then(|s| {
-            s.parse::<u64>().ok().or_else(|| parse_key(s).map(|(_, id)| id))
-        })
-        .and_then(|id| store.find_bookmark(id))
+        let mark = match arg
+            .and_then(|s| {
+                s.parse::<u64>()
+                    .ok()
+                    .or_else(|| parse_key(s).map(|(_, id)| id))
+            })
+            .and_then(|id| store.find_bookmark(id))
         {
             Some(mark) => mark,
             None => {

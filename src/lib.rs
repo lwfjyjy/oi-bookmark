@@ -103,7 +103,6 @@ impl ScanScope {
     }
 }
 
-
 impl Plugin for BookmarkPlugin {
     fn run_command(
         &mut self,
@@ -188,7 +187,9 @@ impl Plugin for BookmarkPlugin {
 
 /// 当前编辑器打开的文件路径（最多一个）；没有编辑器时为空集合。
 pub(crate) fn current_paths(ctx: &Invocation) -> HashSet<String> {
-    ctx.editor().map(|e| HashSet::from([e.path()])).unwrap_or_default()
+    ctx.editor()
+        .map(|e| HashSet::from([e.path()]))
+        .unwrap_or_default()
 }
 
 register_plugin!(BookmarkPlugin, views, language_features, providers);
@@ -224,7 +225,11 @@ mod tests {
 
     /// 渲染当前面板，取第一个书签（`b:` 条目）的「失效」detail（无则空串）。
     fn first_bookmark_detail(plugin: &mut BookmarkPlugin, host: &MockHost) -> String {
-        match plugin.render("bookmarks", None, &host.invocation()).unwrap().body {
+        match plugin
+            .render("bookmarks", None, &host.invocation())
+            .unwrap()
+            .body
+        {
             Body::Tree(items) => items
                 .into_iter()
                 .find(|i| i.key.starts_with("b:"))
@@ -256,7 +261,8 @@ mod tests {
     #[test]
     fn only_scan_event_path_skips_unrelated_file() {
         // 事件限定扫描范围时，只判断「事件那个文件」的书签，其他文件不读盘、不标失效。
-        let host = MockHost::install().with_capabilities(&["project.read", "editor.read", "storage"]);
+        let host =
+            MockHost::install().with_capabilities(&["project.read", "editor.read", "storage"]);
         host.set_project_root(Some("/proj"));
         host.add_file("/proj/a.rs", "fn main() {}\n");
         host.open_editor("/proj/a.rs", "rust", "fn main() {}\n", &[(0, 4, 0, 4)]);
@@ -290,23 +296,41 @@ mod tests {
         // 文件变成完全不同的内容，锚点 "fn main() {}" 不再存在。
         host.open_editor("/proj/a.rs", "rust", "fn other() {}\n", &[(0, 0, 0, 0)]);
         let stale = first_bookmark_detail(&mut plugin, &host);
-        assert!(stale.contains("失效"), "期望带「失效」标记，实际 detail={stale:?}");
+        assert!(
+            stale.contains("失效"),
+            "期望带「失效」标记，实际 detail={stale:?}"
+        );
     }
 
     #[test]
     fn marks_only_unmatched_anchor_stale_among_same_file_bookmarks() {
         // 复刻真实场景：同一个打开的文件里 3 个书签，方法A锚点匹配、方法B不匹配、return null;匹配。
         // 非全扫描（默认）下，方法B应标失效，方法A/return null; 不标。
-        let host = MockHost::install().with_capabilities(&["project.read", "editor.read", "storage"]);
+        let host =
+            MockHost::install().with_capabilities(&["project.read", "editor.read", "storage"]);
         host.set_project_root(Some("/proj"));
         // 文件内容就是当前 fn-a 分支：function a(){ / return null; / }
         host.add_file("/proj/index.js", "function a(){\n  return null;\n}\n");
-        host.open_editor("/proj/index.js", "javascript", "function a(){\n  return null;\n}\n", &[(0,0,0,0)]);
+        host.open_editor(
+            "/proj/index.js",
+            "javascript",
+            "function a(){\n  return null;\n}\n",
+            &[(0, 0, 0, 0)],
+        );
 
         // 直接构造 3 个书签（模拟已存在 json 的状态）
         let mut store = Store::load("/proj");
         let gid = store.default_group_id();
-        let mk = |id: u64, name: &str, anchor: &str, line: u32| Node { id, name: name.into(), kind: crate::model::Kind::Bookmark, desc: String::new(), path: "/proj/index.js".into(), line, anchor: anchor.into(), ..Default::default() };
+        let mk = |id: u64, name: &str, anchor: &str, line: u32| Node {
+            id,
+            name: name.into(),
+            kind: crate::model::Kind::Bookmark,
+            desc: String::new(),
+            path: "/proj/index.js".into(),
+            line,
+            anchor: anchor.into(),
+            ..Default::default()
+        };
         store.add_node(Some(gid), mk(2, "方法A", "function a(){", 0));
         store.add_node(Some(gid), mk(3, "方法B", "function b(){", 0));
         store.add_node(Some(gid), mk(6, "return null;", "return null;", 1));
@@ -316,11 +340,16 @@ mod tests {
             scan: ScanScope::Only(HashSet::from(["/proj/index.js".to_string()])),
             ..Default::default()
         };
-        let items = match plugin.render("bookmarks", None, &host.invocation()).unwrap().body {
+        let items = match plugin
+            .render("bookmarks", None, &host.invocation())
+            .unwrap()
+            .body
+        {
             Body::Tree(items) => items,
             _ => panic!("应渲染为树"),
         };
-        let details: Vec<(String, String)> = items.into_iter()
+        let details: Vec<(String, String)> = items
+            .into_iter()
             .filter(|i| i.key.starts_with("b:"))
             .map(|i| (i.label, i.detail.unwrap_or_default()))
             .collect();
@@ -335,11 +364,8 @@ mod tests {
         // 书签指向的文件整个不存在（如切到没有该文件的分支）：也应标为失效。
         // 这里刻意不用 mock()（它会 add_file a.rs），改为临时建个没有该文件在磁盘的宿主：
         // 先打开 a.rs 建书签，再切到别的文件，使 a.rs 既非打开文件、也无磁盘内容 → 读不到。
-        let host = MockHost::install().with_capabilities(&[
-            "project.read",
-            "editor.read",
-            "storage",
-        ]);
+        let host =
+            MockHost::install().with_capabilities(&["project.read", "editor.read", "storage"]);
         host.set_project_root(Some("/proj"));
         host.open_editor("/proj/a.rs", "rust", "fn main() {}\n", &[(0, 4, 0, 4)]);
         let mut plugin = BookmarkPlugin::default();
@@ -350,7 +376,10 @@ mod tests {
         // 文件不存在属于「全扫描」才判断的情形（进入面板/手动刷新），这里显式开启全扫描。
         plugin.scan = ScanScope::All;
         let detail = first_bookmark_detail(&mut plugin, &host);
-        assert!(detail.contains("失效"), "文件不存在也应失效，实际 detail={detail:?}");
+        assert!(
+            detail.contains("失效"),
+            "文件不存在也应失效，实际 detail={detail:?}"
+        );
     }
 
     #[test]
@@ -379,7 +408,8 @@ mod tests {
     #[test]
     fn activate_degrades_without_events_capability() {
         // 没有 events 权限时 activate 也不能崩，只是不订阅。
-        let host = MockHost::install().with_capabilities(&["project.read", "editor.read", "storage"]);
+        let host =
+            MockHost::install().with_capabilities(&["project.read", "editor.read", "storage"]);
         host.set_project_root(Some("/proj"));
         let mut plugin = BookmarkPlugin::default();
         assert!(plugin.activate(&host.context("lwf.oi-bookmark")).is_ok());
@@ -661,16 +691,32 @@ mod tests {
         // 回归：树右键「编辑书签」传的是 b:<id>（不是纯数字），此前按数字解析失败导致没反应。
         // 用两行文件、光标停在第 2 行、书签在第 1 行：让「按光标行兜底」也无法命中，
         // 从而只有靠 arg（b:<id> 或纯数字）定位才成功，能真正覆盖这个 bug。
-        let host = MockHost::install().with_capabilities(&["project.read", "editor.read", "storage"]);
+        let host =
+            MockHost::install().with_capabilities(&["project.read", "editor.read", "storage"]);
         host.set_project_root(Some("/proj"));
         host.add_file("/proj/a.rs", "fn main() {}\nfn other() {}\n");
-        host.open_editor("/proj/a.rs", "rust", "fn main() {}\nfn other() {}\n", &[(1, 0, 1, 0)]);
+        host.open_editor(
+            "/proj/a.rs",
+            "rust",
+            "fn main() {}\nfn other() {}\n",
+            &[(1, 0, 1, 0)],
+        );
         let mut plugin = BookmarkPlugin::default();
         // 在第 1 行（line 0）加书签。
-        host.open_editor("/proj/a.rs", "rust", "fn main() {}\nfn other() {}\n", &[(0, 0, 0, 0)]);
+        host.open_editor(
+            "/proj/a.rs",
+            "rust",
+            "fn main() {}\nfn other() {}\n",
+            &[(0, 0, 0, 0)],
+        );
         add(&mut plugin, &host, "入口", "");
         // 光标移回第 2 行，使 ctx.editor 的当前行（1）上没有书签。
-        host.open_editor("/proj/a.rs", "rust", "fn main() {}\nfn other() {}\n", &[(1, 0, 1, 0)]);
+        host.open_editor(
+            "/proj/a.rs",
+            "rust",
+            "fn main() {}\nfn other() {}\n",
+            &[(1, 0, 1, 0)],
+        );
 
         // 从树里取书签 key（b:<id>）。
         let key = match plugin
@@ -687,7 +733,9 @@ mod tests {
         };
 
         // 用树 key 形式打开编辑表单：应进入编辑态且表单里是「入口」。
-        plugin.edit_bookmark(&host.invocation(), Some(&key)).unwrap();
+        plugin
+            .edit_bookmark(&host.invocation(), Some(&key))
+            .unwrap();
         let draft = plugin.draft.as_ref().expect("按树 key 应打开编辑表单");
         assert!(draft.id.is_some(), "按树 key 应定位到书签");
         assert_eq!(draft.name, "入口");
@@ -696,7 +744,10 @@ mod tests {
         // 纯数字形式（行号槽操作菜单的来源）也应能打开。
         let id = key.strip_prefix("b:").unwrap();
         plugin.edit_bookmark(&host.invocation(), Some(id)).unwrap();
-        assert!(plugin.draft.as_ref().and_then(|d| d.id).is_some(), "按纯数字也应定位到书签");
+        assert!(
+            plugin.draft.as_ref().and_then(|d| d.id).is_some(),
+            "按纯数字也应定位到书签"
+        );
     }
 
     #[test]

@@ -3,8 +3,8 @@
 //! 分组和书签都可以有子节点；树用 `parent` 指向更早出现的节点 key。
 //! 新增/编辑时同一个面板切换成「名称 + 父节点 + 描述」单页表单。
 
-use crate::model::{Node, Store, parse_key};
 use crate::editor::placed_line;
+use crate::model::{Node, Store, parse_key};
 use crate::{BookmarkPlugin, Draft, ScanScope, VIEW_ID};
 use openidea_plugin::views::{
     Body, Button, Field, FieldValue, TreeItem, View, ViewEvent, Viewport, Views,
@@ -180,7 +180,11 @@ impl Views for BookmarkPlugin {
         let store = Store::load(&root);
         Ok(match &self.draft {
             Some(draft) => draft_view(&store, draft),
-            None => tree_view(&store, &self.collapsed, &missing_ids(&store, ctx, &self.scan)),
+            None => tree_view(
+                &store,
+                &self.collapsed,
+                &missing_ids(&store, ctx, &self.scan),
+            ),
         })
     }
 
