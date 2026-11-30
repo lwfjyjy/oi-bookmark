@@ -5,7 +5,7 @@
 
 use crate::model::{Node, Store, parse_key};
 use crate::editor::placed_line;
-use crate::{BookmarkPlugin, Draft, VIEW_ID};
+use crate::{BookmarkPlugin, Draft, ScanScope, VIEW_ID};
 use openidea_plugin::views::{
     Body, Button, Field, FieldValue, TreeItem, View, ViewEvent, Viewport, Views,
 };
@@ -13,18 +13,28 @@ use openidea_plugin::{Error, Invocation, host};
 use std::collections::{HashMap, HashSet};
 
 /// 找出「失效书签」：锚点在对应文件里已找不到（多半是切到了别的分支、或该行代码被改）。
-/// 每个文件只读一次；空锚点书签按行号显示，永远不算失效。
-fn missing_ids(store: &Store, ctx: &Invocation) -> HashSet<u64> {
+/// 空锚点书签按行号显示，永远不算失效。
+///
+/// `scan` 决定查哪些文件（见 [`ScanScope`]）：全量扫描用于进入/刷新/切分支；
+/// 打字保存时只查事件里那个文件，避免每次全量读盘。
+fn missing_ids(store: &Store, ctx: &Invocation, scan: &ScanScope) -> HashSet<u64> {
     let Some(project) = ctx.project() else {
         return HashSet::new();
     };
     let mut text_cache: HashMap<&str, Option<String>> = HashMap::new();
     let mut missing = HashSet::new();
+    let limit = scan.paths();
     let mut stack: Vec<&Node> = store.nodes().iter().collect();
     while let Some(node) = stack.pop() {
         stack.extend(node.children.iter());
         if !node.is_bookmark() || node.anchor.trim().is_empty() {
             continue;
+        }
+        // 限定路径时，跳过不在范围内的书签。
+        if let Some(limit) = limit {
+            if !limit.contains(&node.path) {
+                continue;
+            }
         }
         let text = text_cache
             .entry(node.path.as_str())
@@ -52,11 +62,7 @@ fn push_nodes(
     missing: &HashSet<u64>,
 ) {
     for node in nodes {
-        let key = if node.is_bookmark() {
-            format!("b:{}", node.id)
-        } else {
-            format!("g:{}", node.id)
-        };
+        let key = node.key();
         // 只有真的有子节点时才加展开箭头；叶子节点不显示。
         let mut item = TreeItem::new(&key, &node.name);
         if !node.children.is_empty() {
@@ -80,8 +86,7 @@ const ROOT_LABEL: &str = "（根目录）";
 fn collect_parent_keys(nodes: &[Node], out: &mut Vec<String>) {
     for node in nodes {
         if !node.children.is_empty() {
-            let prefix = if node.is_bookmark() { "b" } else { "g" };
-            out.push(format!("{prefix}:{}", node.id));
+            out.push(node.key());
             collect_parent_keys(&node.children, out);
         }
     }
@@ -109,7 +114,7 @@ fn draft_view(store: &Store, d: &Draft) -> View {
         ),
         Field::new(
             "desc",
-            "书签描述（可留空）",
+            "书签描述（可留空，不影响锚点）",
             FieldValue::Multiline(d.desc.clone()),
         ),
     ]))
@@ -150,6 +155,15 @@ impl BookmarkPlugin {
             .and_then(parse_key)
             .map(|(_, id)| id)
     }
+
+    /// 仅当当前选中的是书签（`b:<id>`）时返回其 id，供「编辑」使用。
+    fn selected_bookmark_id(&self) -> Option<u64> {
+        self.selected
+            .as_deref()
+            .and_then(parse_key)
+            .filter(|(kind, _)| *kind == 'b')
+            .map(|(_, id)| id)
+    }
 }
 
 impl Views for BookmarkPlugin {
@@ -166,7 +180,7 @@ impl Views for BookmarkPlugin {
         let store = Store::load(&root);
         Ok(match &self.draft {
             Some(draft) => draft_view(&store, draft),
-            None => tree_view(&store, &self.collapsed, &missing_ids(&store, ctx)),
+            None => tree_view(&store, &self.collapsed, &missing_ids(&store, ctx, &self.scan)),
         })
     }
 
@@ -191,13 +205,8 @@ impl Views for BookmarkPlugin {
                     self.import_bookmarks(ctx)?;
                 }
                 "edit" => {
-                    if let Some(id) = self
-                        .selected
-                        .as_deref()
-                        .and_then(|k| k.strip_prefix("b:"))
-                        .map(str::to_string)
-                    {
-                        self.edit_bookmark(ctx, Some(&id))?;
+                    if let Some(id) = self.selected_bookmark_id() {
+                        self.edit_bookmark(ctx, Some(&id.to_string()))?;
                     }
                 }
                 "delete" => {

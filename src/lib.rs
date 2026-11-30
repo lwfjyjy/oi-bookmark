@@ -7,18 +7,17 @@
 //! 分支切换），用于实时刷新书签树的「失效」标记；所有订阅都 `let _ =` 忽略失败并降级，
 //! 不因缺权或异常而崩溃，写操作仍只在用户主动触发的命令里执行。
 
+mod commands;
 mod editor;
 mod model;
 mod oi_bookmark;
 mod ui;
 
-use model::{Kind, Node, Store, parse_key};
+use model::{Node, Store, parse_key};
 use std::collections::HashSet;
 
-use editor::{cursor_line, placed_line, placements};
 use openidea_plugin::{
-    Context, Error, Event, EventKind, Invocation, NotificationLevel, PickItem, Plugin, host,
-    register_plugin,
+    Context, Error, Event, EventKind, Invocation, Plugin, host, register_plugin,
 };
 
 /// 插件显示名（通知标题用）。
@@ -26,7 +25,7 @@ const PLUGIN_NAME: &str = "oi-bookmark";
 const VIEW_ID: &str = "bookmarks";
 
 /// 把静态文案变成插件错误（显示为「… failed: …」）。
-fn failed(text: &str) -> Error {
+pub(crate) fn failed(text: &str) -> Error {
     Error::Failed(text.to_string())
 }
 
@@ -42,6 +41,24 @@ pub(crate) struct Draft {
     pub anchor: String,
 }
 
+impl Draft {
+    /// 由已有书签生成编辑草稿；父节点路径取自 store（找不到即为根目录）。
+    pub(crate) fn from_node(store: &Store, mark: &Node) -> Self {
+        Self {
+            id: Some(mark.id),
+            parent: store
+                .parent_of(mark.id)
+                .and_then(|id| store.path_label(id))
+                .unwrap_or_default(),
+            name: mark.name.clone(),
+            desc: mark.desc.clone(),
+            path: mark.path.clone(),
+            line: mark.line,
+            anchor: mark.anchor.clone(),
+        }
+    }
+}
+
 /// 插件状态：树里最后选中的条目 key，以及正在编辑的表单草稿。
 #[derive(Default)]
 pub struct BookmarkPlugin {
@@ -52,438 +69,40 @@ pub struct BookmarkPlugin {
     pub(crate) collapsed: HashSet<String>,
     /// 是否已提示过「自动刷新装订区图标需要 ide.commands 权限」，避免每次保存都弹。
     refresh_warned: std::cell::Cell<bool>,
+    /// 下次渲染「失效标记」时要扫描的范围（见 [`ScanScope`]）。
+    /// 由 activate / 刷新按钮 / 事件各自设定，render 时据此决定查哪些文件。
+    pub(crate) scan: ScanScope,
 }
 
-impl BookmarkPlugin {
-    /// 取当前窗口的项目根。
-    fn root(ctx: &Invocation) -> Result<String, Error> {
-        ctx.project()
-            .ok_or_else(|| failed("请先打开一个项目"))?
-            .root()
-    }
+/// 「失效标记」的扫描范围。
+///
+/// 全量扫描便宜不了多少、但会逐文件读盘，所以高频编辑时只扫「真正变了的那个文件」：
+/// - `All`：进入面板、手动刷新、切分支/文件增删等结构变化，扫全部书签；
+/// - `Only(paths)`：打字/保存单个文档时，只扫这些路径上的书签（通常就一个），
+///   既准确又快，也不依赖 render 阶段去问宿主「哪些文件开着」。
+#[derive(Clone)]
+pub(crate) enum ScanScope {
+    All,
+    Only(HashSet<String>),
+}
 
-    /// 新建书签：取当前编辑器光标所在行；`parent` 是选中的父节点。
-    pub(crate) fn create_bookmark(
-        &mut self,
-        ctx: &Invocation,
-        parent: Option<u64>,
-    ) -> Result<Option<String>, Error> {
-        let root = Self::root(ctx)?;
-        let editor = ctx
-            .editor()
-            .ok_or_else(|| failed("请先在编辑器中打开一个文件"))?;
-        let path = editor.path();
-        let doc = editor.document()?;
-        let line = cursor_line(&editor);
-        let text = doc
-            .text
-            .lines()
-            .nth(line as usize)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-
-        let store = Store::load(&root);
-        // 同一行已经有书签：直接打开编辑，避免重复添加。
-        let marks = store.marks_for_path(&path);
-        if let Some((mark, _)) =
-            placements(doc.text.lines(), &marks).find(|(_, placed)| *placed == line)
-        {
-            return self.open_bookmark_draft(&store, mark);
-        }
-
-        // 默认名：行内容（过长截断）；空行时用文件名。
-        let default_name = if text.is_empty() {
-            std::path::Path::new(&path)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("书签")
-                .to_string()
-        } else {
-            text.chars().take(40).collect()
-        };
-
-        // 父节点下拉框默认选中当前树上选中的节点；没选就放默认分组。
-        let parent_label = parent
-            .and_then(|id| store.path_label(id))
-            .or_else(|| store.path_label(store.default_group_id()))
-            .unwrap_or_default();
-        self.draft = Some(Draft {
-            id: None,
-            parent: parent_label,
-            name: default_name,
-            desc: String::new(),
-            path,
-            line,
-            anchor: text,
-        });
-        self.reveal_draft()?;
-        Ok(None)
-    }
-
-    /// 显示/刷新书签面板中的表单。
-    fn reveal_draft(&self) -> Result<(), Error> {
-        host::reveal_view(VIEW_ID)?;
-        host::refresh_view(VIEW_ID);
-        Ok(())
-    }
-
-    /// 保存表单：`id` 为空时新增，否则更新（含移动父节点）。
-    pub(crate) fn save_draft(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
-        // 名称无效时保留表单，以便直接修改后重试。
-        if self
-            .draft
-            .as_ref()
-            .is_some_and(|draft| draft.name.trim().is_empty())
-        {
-            return Err(failed("书签名不能为空"));
-        }
-        let Some(draft) = self.draft.take() else {
-            return Ok(None);
-        };
-        let name = draft.name.trim().to_owned();
-        let desc = draft.desc.trim().to_owned();
-        let root = Self::root(ctx)?;
-        let mut store = Store::load(&root);
-        // 下拉框存的是路径名；找不到就当根目录。
-        let parent = store.id_for_path(&draft.parent);
-        match draft.id {
-            Some(id) => {
-                let node = store
-                    .find_node_mut(id)
-                    .ok_or_else(|| failed("书签不存在"))?;
-                node.name = name;
-                node.desc = desc;
-                if store.parent_of(id) != parent {
-                    store.move_node(id, parent);
-                }
-            }
-            None => {
-                let id = store.new_id();
-                store.add_node(
-                    parent,
-                    Node {
-                        id,
-                        name,
-                        kind: Kind::Bookmark,
-                        desc,
-                        path: draft.path,
-                        line: draft.line,
-                        anchor: draft.anchor,
-                        children: Vec::new(),
-                    },
-                );
-            }
-        }
-        store.save(&root);
-        self.refresh(ctx, false);
-        self.refresh_editor_markers(ctx);
-        host::notify(
-            NotificationLevel::Info,
-            PLUGIN_NAME,
-            if draft.id.is_some() {
-                "书签已更新"
-            } else {
-                "已添加书签"
-            },
-        );
-        Ok(None)
-    }
-
-    /// 取消表单，恢复书签树。
-    pub(crate) fn cancel_draft(&mut self, ctx: &Invocation) {
-        self.draft = None;
-        self.refresh(ctx, false);
-    }
-
-    /// 新建分组；`parent` 是选中的父节点（分组或书签都能当父节点）。
-    pub(crate) fn new_group(
-        &mut self,
-        ctx: &Invocation,
-        parent: Option<u64>,
-    ) -> Result<Option<String>, Error> {
-        let root = Self::root(ctx)?;
-        let Some(name) = host::input("分组名称", Some("新分组"))? else {
-            return Ok(None);
-        };
-        let name = name.trim().to_string();
-        if name.is_empty() {
-            return Err(failed("分组名称不能为空"));
-        }
-        let mut store = Store::load(&root);
-        store.add_group(&name, parent);
-        store.save(&root);
-        self.refresh(ctx, false);
-        Ok(None)
-    }
-
-    /// 重命名分组或书签；`key` 来自视图条目右键菜单（`g:<id>` / `b:<id>`）。
-    pub(crate) fn rename_item(
-        &mut self,
-        ctx: &Invocation,
-        key: &str,
-    ) -> Result<Option<String>, Error> {
-        let root = Self::root(ctx)?;
-        let (_, id) = parse_key(key).ok_or_else(|| failed("无效的条目"))?;
-        let mut store = Store::load(&root);
-        let node = store
-            .find_node_mut(id)
-            .ok_or_else(|| failed("条目不存在"))?;
-        let Some(name) = host::input("新名称", Some(&node.name))? else {
-            return Ok(None);
-        };
-        let name = name.trim().to_string();
-        if name.is_empty() {
-            return Err(failed("名称不能为空"));
-        }
-        node.name = name;
-        store.save(&root);
-        self.refresh(ctx, false);
-        self.refresh_editor_markers(ctx);
-        Ok(None)
-    }
-
-    /// 在同一层级内上移/下移条目（`key` 来自右键菜单 `g:<id>`/`b:<id>`）。
-    pub(crate) fn move_item_relative(
-        &mut self,
-        ctx: &Invocation,
-        key: &str,
-        up: bool,
-    ) -> Result<Option<String>, Error> {
-        let root = Self::root(ctx)?;
-        let (_, id) = parse_key(key).ok_or_else(|| failed("无效的条目"))?;
-        let mut store = Store::load(&root);
-        // 已在边界时给出提示，避免用户以为点了没反应。
-        if !store.reorder_sibling(id, up) {
-            return Err(failed(if up {
-                "已经在最前面，无法上移"
-            } else {
-                "已经在最后面，无法下移"
-            }));
-        }
-        store.save(&root);
-        self.refresh(ctx, false);
-        Ok(None)
-    }
-
-    /// 删除分组或书签（连同其所有子节点）。
-    pub(crate) fn delete_item(
-        &mut self,
-        ctx: &Invocation,
-        key: &str,
-    ) -> Result<Option<String>, Error> {
-        let root = Self::root(ctx)?;
-        let (kind, id) = parse_key(key).ok_or_else(|| failed("无效的条目"))?;
-        let mut store = Store::load(&root);
-        if kind == 'g' && store.group_count() <= 1 {
-            return Err(failed("至少要保留一个分组"));
-        }
-        if !host::confirm("删除", "确定删除所选项目及其子项吗？")? {
-            return Ok(None);
-        }
-        if !store.remove_node(id) {
-            return Err(failed("条目不存在"));
-        }
-        store.save(&root);
-        self.refresh(ctx, false);
-        self.refresh_editor_markers(ctx);
-        Ok(None)
-    }
-
-    /// 跳转到书签：优先匹配锚点所在行；锚点找不到时提示用户，不跳到错误行。
-    pub(crate) fn jump(&mut self, ctx: &Invocation, key: &str) -> Result<(), Error> {
-        let root = Self::root(ctx)?;
-        let (kind, id) = parse_key(key).ok_or_else(|| failed("无效的条目"))?;
-        if kind != 'b' {
-            return Ok(());
-        }
-        let store = Store::load(&root);
-        let mark = store
-            .find_bookmark(id)
-            .ok_or_else(|| failed("书签不存在"))?;
-        // 读当前文件文本，按锚点定位；非空锚点找不到时提示而不是跳错行。
-        let placed = ctx
-            .project()
-            .and_then(|p| p.read_file(&mark.path).ok())
-            .map(|text| placed_line(&text, mark));
-        match placed {
-            Some(Some(line)) => host::open_location(&mark.path, line, 0)?,
-            Some(None) => {
-                return Err(failed(
-                    "锚点已不在当前文件中（可能切到了别的分支或该行已被修改），请重新添加书签",
-                ));
-            }
-            // 读不到文件时退回记录行号，尽量跳过去。
-            None => host::open_location(&mark.path, mark.line, 0)?,
-        }
-        Ok(())
-    }
-
-    /// 导入 IDEA 版 Bookmark-X 的书签文件（`.idea` 或 `.openidea` 下的 SuperBookmarkState.xml）。
-    pub(crate) fn import_bookmarks(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
-        let root = Self::root(ctx)?;
-        let project = ctx.project().ok_or_else(|| failed("请先打开一个项目"))?;
-
-        // 依次尝试两个可能的位置，取第一个能读到的（用绝对路径，宿主与 mock 都按项目根解析）。
-        let (rel, xml) = [
-            ".idea/SuperBookmarkState.xml",
-            ".openidea/SuperBookmarkState.xml",
-        ]
-        .into_iter()
-        .find_map(|rel| {
-            let abs = format!("{}/{}", root.trim_end_matches('/'), rel);
-            project.read_file(&abs).ok().map(|xml| (rel, xml))
-        })
-        .ok_or_else(|| failed("没找到 .idea 或 .openidea 下的 SuperBookmarkState.xml"))?;
-
-        let marks = oi_bookmark::parse(&xml);
-        if marks.is_empty() {
-            return Err(failed("该文件里没有可导入的书签"));
-        }
-        let question = format!(
-            "将从 {rel} 导入 {} 个书签，追加到当前项目。继续？",
-            marks.len()
-        );
-        if !host::confirm("导入 Bookmark-X 书签", &question)? {
-            return Ok(None);
-        }
-
-        let mut store = Store::load(&root);
-        let count = marks.len();
-        let mut imported = 0;
-        // 先索引旧书签，再记录本次导入的位置；同一位置仍由首条记录占用。
-        let mut occupied: HashSet<_> = store
-            .bookmarks()
-            .map(|m| (m.path.clone(), m.line))
-            .collect();
-        for pm in marks {
-            let path = absolute_path(&root, &pm.file);
-            if !occupied.insert((path.clone(), pm.line)) {
-                continue;
-            }
-            // 多层分组在解析阶段已拍平成 `A / B`，这里按路径建出嵌套分组。
-            let group = store.ensure_group_path(&pm.group);
-            let id = store.new_id();
-            store.add_node(
-                Some(group),
-                Node {
-                    id,
-                    name: pm.name,
-                    kind: Kind::Bookmark,
-                    desc: pm.desc.clone(),
-                    path,
-                    line: pm.line,
-                    anchor: pm.desc,
-                    children: Vec::new(),
-                },
-            );
-            imported += 1;
-        }
-        let skipped = count - imported;
-        store.save(&root);
-        self.refresh(ctx, false);
-        host::notify(
-            NotificationLevel::Info,
-            PLUGIN_NAME,
-            &format!("已导入 {imported} 个书签（跳过重复 {skipped} 个，共 {count} 个）"),
-        );
-        Ok(None)
-    }
-
-    /// 编辑书签：`arg` 是书签 id（行号槽图标点击传入）；为空时取光标所在行的书签（编辑器右键菜单）。
-    pub(crate) fn edit_bookmark(
-        &mut self,
-        ctx: &Invocation,
-        arg: Option<&str>,
-    ) -> Result<Option<String>, Error> {
-        let root = Self::root(ctx)?;
-        let store = Store::load(&root);
-        // 无有效 ID 时沿用编辑器菜单的原始行号查找，不改变现有匹配规则。
-        let mark = match arg
-            .and_then(|s| s.parse().ok())
-            .and_then(|id| store.find_bookmark(id))
-        {
-            Some(mark) => mark,
-            None => {
-                let editor = ctx
-                    .editor()
-                    .ok_or_else(|| failed("请先把光标放到书签所在行"))?;
-                store
-                    .mark_at(&editor.path(), cursor_line(&editor))
-                    .ok_or_else(|| failed("这一行没有书签"))?
-            }
-        };
-        self.open_bookmark_draft(&store, mark)
-    }
-
-    fn open_bookmark_draft(&mut self, store: &Store, mark: &Node) -> Result<Option<String>, Error> {
-        let parent = store
-            .parent_of(mark.id)
-            .and_then(|id| store.path_label(id))
-            .unwrap_or_default();
-        self.draft = Some(Draft {
-            id: Some(mark.id),
-            parent,
-            name: mark.name.clone(),
-            desc: mark.desc.clone(),
-            path: mark.path.clone(),
-            line: mark.line,
-            anchor: mark.anchor.clone(),
-        });
-        self.reveal_draft()?;
-        Ok(None)
-    }
-
-    /// 点击行号槽书签图标后的操作菜单。
-    pub(crate) fn bookmark_actions(
-        &mut self,
-        ctx: &Invocation,
-        arg: Option<&str>,
-    ) -> Result<Option<String>, Error> {
-        let id = arg
-            .and_then(|s| s.parse::<u64>().ok())
-            .ok_or_else(|| failed("无效的书签"))?;
-        let items = [
-            PickItem::new("edit", "编辑书签"),
-            PickItem::new("delete", "删除书签"),
-            PickItem::new("jump", "跳转到书签"),
-        ];
-        match host::pick("书签操作", &items)?.as_deref() {
-            Some("edit") => self.edit_bookmark(ctx, Some(&id.to_string())),
-            Some("delete") => self.delete_item(ctx, &format!("b:{id}")),
-            Some("jump") => {
-                self.jump(ctx, &format!("b:{id}"))?;
-                Ok(None)
-            }
-            _ => Ok(None),
-        }
-    }
-
-    /// 刷新书签视图并重设当前文件的行尾标记。
-    /// `force` 为真时先强制重读书签文件（用户点「刷新」按钮，用于拉齐外部改动）；
-    /// 为假时沿用内存缓存（自身增删改后刷新，无需重读）。
-    pub(crate) fn refresh(&self, ctx: &Invocation, force: bool) {
-        if force {
-            if let Some(root) = ctx.project().and_then(|p| p.root().ok()) {
-                let _ = Store::reload(&root);
-            }
-        }
-        host::refresh_view(VIEW_ID);
-        self.apply_decorations(ctx);
+impl Default for ScanScope {
+    fn default() -> Self {
+        // 默认只扫空集合：未设范围时什么都不标失效，等 activate 设成全量。
+        ScanScope::Only(HashSet::new())
     }
 }
 
-/// 把 `$PROJECT_DIR$/rel` 形式的路径转成绝对路径；不是该形式就原样返回。
-fn absolute_path(root: &str, file: &str) -> String {
-    let root = root.trim_end_matches('/');
-    match file.strip_prefix("$PROJECT_DIR$/") {
-        Some(rel) => format!("{root}/{rel}"),
-        None => match file.strip_prefix("$PROJECT_DIR$\\") {
-            Some(rel) => format!("{root}/{}", rel.replace('\\', "/")),
-            None => file.to_string(),
-        },
+impl ScanScope {
+    /// 该范围的路径集合；`None` 表示不限路径（全扫）。
+    pub(crate) fn paths(&self) -> Option<&HashSet<String>> {
+        match self {
+            ScanScope::All => None,
+            ScanScope::Only(paths) => Some(paths),
+        }
     }
 }
+
 
 impl Plugin for BookmarkPlugin {
     fn run_command(
@@ -520,6 +139,8 @@ impl Plugin for BookmarkPlugin {
 
     /// 尽力订阅会改变「锚点是否失效」的事件；任何一项订阅失败都忽略（降级为手动刷新）。
     fn activate(&mut self, _ctx: &Context) -> Result<(), Error> {
+        // 首次进入：全量扫描失效标记，保证打开面板就是完整状态。
+        self.scan = ScanScope::All;
         // 重新激活（含被回收后重建）时内存缓存已失效，先读一次盘，保证拿到最新书签。
         if let Ok(projects) = host::projects() {
             if let Some(root) = projects.first().and_then(|p| p.root().ok()) {
@@ -536,10 +157,38 @@ impl Plugin for BookmarkPlugin {
     }
 
     /// 收到上述任一事件就刷新书签面板，让「失效」标记与当前文件内容保持一致。
-    /// `refresh_view` 只是标记视图待重绘，不会在此同步重渲染，频繁事件也不会阻塞输入。
-    fn handle_events(&mut self, _events: &[Event], _ctx: &Invocation) {
+    /// 打字/保存只扫「事件里那个文件」；切分支/文件增删这类结构变化才全量扫描。
+    fn handle_events(&mut self, events: &[Event], _ctx: &Invocation) {
+        // 从本批事件推断扫描范围：只要出现结构性变化就全扫，否则只扫被改到的文件。
+        let mut paths = HashSet::new();
+        let mut all = false;
+        for event in events {
+            match event {
+                Event::DocumentChanged(change) => {
+                    paths.insert(change.path.clone());
+                }
+                Event::FileSaved(path) => {
+                    paths.insert(path.clone());
+                }
+                // 文件增删、分支切换：哪些书签会受影响不好精确判断，全扫最稳妥。
+                _ => all = true,
+            }
+        }
+        self.scan = if all {
+            ScanScope::All
+        } else if paths.is_empty() {
+            // 没带路径（不该发生）：退回只扫当前编辑器，别全量读盘。
+            ScanScope::Only(current_paths(_ctx))
+        } else {
+            ScanScope::Only(paths)
+        };
         host::refresh_view(VIEW_ID);
     }
+}
+
+/// 当前编辑器打开的文件路径（最多一个）；没有编辑器时为空集合。
+pub(crate) fn current_paths(ctx: &Invocation) -> HashSet<String> {
+    ctx.editor().map(|e| HashSet::from([e.path()])).unwrap_or_default()
 }
 
 register_plugin!(BookmarkPlugin, views, language_features, providers);
@@ -548,6 +197,7 @@ register_plugin!(BookmarkPlugin, views, language_features, providers);
 mod tests {
     use super::*;
     use crate::editor::GUTTER_ICON;
+    use crate::model::Kind;
     use openidea_plugin::language_features::{Document, LanguageFeatures};
     use openidea_plugin::mock::MockHost;
     use openidea_plugin::providers::Providers;
@@ -572,6 +222,18 @@ mod tests {
         plugin.save_draft(&host.invocation()).unwrap();
     }
 
+    /// 渲染当前面板，取第一个书签（`b:` 条目）的「失效」detail（无则空串）。
+    fn first_bookmark_detail(plugin: &mut BookmarkPlugin, host: &MockHost) -> String {
+        match plugin.render("bookmarks", None, &host.invocation()).unwrap().body {
+            Body::Tree(items) => items
+                .into_iter()
+                .find(|i| i.key.starts_with("b:"))
+                .and_then(|i| i.detail)
+                .unwrap_or_default(),
+            _ => panic!("应渲染为树"),
+        }
+    }
+
     #[test]
     fn create_bookmark_persists_and_renders() {
         let host = mock();
@@ -592,6 +254,33 @@ mod tests {
     }
 
     #[test]
+    fn only_scan_event_path_skips_unrelated_file() {
+        // 事件限定扫描范围时，只判断「事件那个文件」的书签，其他文件不读盘、不标失效。
+        let host = MockHost::install().with_capabilities(&["project.read", "editor.read", "storage"]);
+        host.set_project_root(Some("/proj"));
+        host.add_file("/proj/a.rs", "fn main() {}\n");
+        host.open_editor("/proj/a.rs", "rust", "fn main() {}\n", &[(0, 4, 0, 4)]);
+        let mut plugin = BookmarkPlugin::default();
+        add(&mut plugin, &host, "入口", "");
+
+        // 把 a.rs 内容改坏（锚点消失）；扫描范围先只限 b.rs → a.rs 的书签不判断。
+        host.open_editor("/proj/a.rs", "rust", "fn other() {}\n", &[(0, 0, 0, 0)]);
+        plugin.scan = ScanScope::Only(HashSet::from(["/proj/b.rs".to_string()]));
+        assert_eq!(
+            first_bookmark_detail(&mut plugin, &host),
+            "",
+            "不在扫描范围内的文件不应被判断失效"
+        );
+
+        // 全扫描：读盘判断 → 标失效。
+        plugin.scan = ScanScope::All;
+        assert!(
+            first_bookmark_detail(&mut plugin, &host).contains("失效"),
+            "全扫描时应对该书签标失效"
+        );
+    }
+
+    #[test]
     fn marks_stale_bookmark_in_tree_when_anchor_missing() {
         // 打签后把文件内容整行改掉（模拟切到别的分支），树的该书签条目应带「失效」detail。
         let host = mock();
@@ -600,18 +289,45 @@ mod tests {
 
         // 文件变成完全不同的内容，锚点 "fn main() {}" 不再存在。
         host.open_editor("/proj/a.rs", "rust", "fn other() {}\n", &[(0, 0, 0, 0)]);
-        let view = plugin
-            .render("bookmarks", None, &host.invocation())
-            .unwrap();
-        let stale = match view.body {
-            Body::Tree(items) => items
-                .into_iter()
-                .find(|i| i.key.starts_with("b:"))
-                .and_then(|i| i.detail)
-                .unwrap_or_default(),
+        let stale = first_bookmark_detail(&mut plugin, &host);
+        assert!(stale.contains("失效"), "期望带「失效」标记，实际 detail={stale:?}");
+    }
+
+    #[test]
+    fn marks_only_unmatched_anchor_stale_among_same_file_bookmarks() {
+        // 复刻真实场景：同一个打开的文件里 3 个书签，方法A锚点匹配、方法B不匹配、return null;匹配。
+        // 非全扫描（默认）下，方法B应标失效，方法A/return null; 不标。
+        let host = MockHost::install().with_capabilities(&["project.read", "editor.read", "storage"]);
+        host.set_project_root(Some("/proj"));
+        // 文件内容就是当前 fn-a 分支：function a(){ / return null; / }
+        host.add_file("/proj/index.js", "function a(){\n  return null;\n}\n");
+        host.open_editor("/proj/index.js", "javascript", "function a(){\n  return null;\n}\n", &[(0,0,0,0)]);
+
+        // 直接构造 3 个书签（模拟已存在 json 的状态）
+        let mut store = Store::load("/proj");
+        let gid = store.default_group_id();
+        let mk = |id: u64, name: &str, anchor: &str, line: u32| Node { id, name: name.into(), kind: crate::model::Kind::Bookmark, desc: String::new(), path: "/proj/index.js".into(), line, anchor: anchor.into(), ..Default::default() };
+        store.add_node(Some(gid), mk(2, "方法A", "function a(){", 0));
+        store.add_node(Some(gid), mk(3, "方法B", "function b(){", 0));
+        store.add_node(Some(gid), mk(6, "return null;", "return null;", 1));
+        store.save("/proj");
+
+        let mut plugin = BookmarkPlugin {
+            scan: ScanScope::Only(HashSet::from(["/proj/index.js".to_string()])),
+            ..Default::default()
+        };
+        let items = match plugin.render("bookmarks", None, &host.invocation()).unwrap().body {
+            Body::Tree(items) => items,
             _ => panic!("应渲染为树"),
         };
-        assert!(stale.contains("失效"), "期望带「失效」标记，实际 detail={stale:?}");
+        let details: Vec<(String, String)> = items.into_iter()
+            .filter(|i| i.key.starts_with("b:"))
+            .map(|i| (i.label, i.detail.unwrap_or_default()))
+            .collect();
+        let b = details.iter().find(|(l, _)| l.contains("方法B")).unwrap();
+        assert!(b.1.contains("失效"), "方法B 应标失效，实际 {:?}", b.1);
+        let a = details.iter().find(|(l, _)| l.contains("方法A")).unwrap();
+        assert_eq!(a.1, "", "方法A 不应标失效");
     }
 
     #[test]
@@ -631,18 +347,9 @@ mod tests {
 
         host.add_file("/proj/b.rs", "x\n");
         host.open_editor("/proj/b.rs", "rust", "x\n", &[(0, 0, 0, 0)]);
-        let detail = match plugin
-            .render("bookmarks", None, &host.invocation())
-            .unwrap()
-            .body
-        {
-            Body::Tree(items) => items
-                .into_iter()
-                .find(|i| i.key.starts_with("b:"))
-                .and_then(|i| i.detail)
-                .unwrap_or_default(),
-            _ => panic!("应渲染为树"),
-        };
+        // 文件不存在属于「全扫描」才判断的情形（进入面板/手动刷新），这里显式开启全扫描。
+        plugin.scan = ScanScope::All;
+        let detail = first_bookmark_detail(&mut plugin, &host);
         assert!(detail.contains("失效"), "文件不存在也应失效，实际 detail={detail:?}");
     }
 
@@ -947,6 +654,49 @@ mod tests {
             .run_command("move-item-down", &ctx, Some(&g))
             .unwrap();
         assert_ne!(Store::load("/proj").nodes()[0].id, target);
+    }
+
+    #[test]
+    fn edit_bookmark_accepts_tree_key_and_plain_id() {
+        // 回归：树右键「编辑书签」传的是 b:<id>（不是纯数字），此前按数字解析失败导致没反应。
+        // 用两行文件、光标停在第 2 行、书签在第 1 行：让「按光标行兜底」也无法命中，
+        // 从而只有靠 arg（b:<id> 或纯数字）定位才成功，能真正覆盖这个 bug。
+        let host = MockHost::install().with_capabilities(&["project.read", "editor.read", "storage"]);
+        host.set_project_root(Some("/proj"));
+        host.add_file("/proj/a.rs", "fn main() {}\nfn other() {}\n");
+        host.open_editor("/proj/a.rs", "rust", "fn main() {}\nfn other() {}\n", &[(1, 0, 1, 0)]);
+        let mut plugin = BookmarkPlugin::default();
+        // 在第 1 行（line 0）加书签。
+        host.open_editor("/proj/a.rs", "rust", "fn main() {}\nfn other() {}\n", &[(0, 0, 0, 0)]);
+        add(&mut plugin, &host, "入口", "");
+        // 光标移回第 2 行，使 ctx.editor 的当前行（1）上没有书签。
+        host.open_editor("/proj/a.rs", "rust", "fn main() {}\nfn other() {}\n", &[(1, 0, 1, 0)]);
+
+        // 从树里取书签 key（b:<id>）。
+        let key = match plugin
+            .render("bookmarks", None, &host.invocation())
+            .unwrap()
+            .body
+        {
+            Body::Tree(items) => items
+                .into_iter()
+                .map(|i| i.key)
+                .find(|k| k.starts_with("b:"))
+                .unwrap(),
+            _ => panic!("应有书签"),
+        };
+
+        // 用树 key 形式打开编辑表单：应进入编辑态且表单里是「入口」。
+        plugin.edit_bookmark(&host.invocation(), Some(&key)).unwrap();
+        let draft = plugin.draft.as_ref().expect("按树 key 应打开编辑表单");
+        assert!(draft.id.is_some(), "按树 key 应定位到书签");
+        assert_eq!(draft.name, "入口");
+        plugin.cancel_draft(&host.invocation());
+
+        // 纯数字形式（行号槽操作菜单的来源）也应能打开。
+        let id = key.strip_prefix("b:").unwrap();
+        plugin.edit_bookmark(&host.invocation(), Some(id)).unwrap();
+        assert!(plugin.draft.as_ref().and_then(|d| d.id).is_some(), "按纯数字也应定位到书签");
     }
 
     #[test]

@@ -62,6 +62,12 @@ impl Node {
         self.kind == Kind::Bookmark
     }
 
+    /// 视图条目的唯一 key：书签 `b:<id>`、分组 `g:<id>`（与 parse_key 对称）。
+    pub fn key(&self) -> String {
+        let prefix = if self.is_bookmark() { "b" } else { "g" };
+        format!("{prefix}:{}", self.id)
+    }
+
     fn group(id: u64, name: &str) -> Self {
         Self {
             id,
@@ -368,17 +374,18 @@ impl Store {
         id
     }
 
-    pub fn add_node(&mut self, parent: Option<u64>, node: Node) -> bool {
-        // 父节点不存在时仍落在根层，兼容现有的添加和移动行为。
+    /// 把 `node` 挂到 `parent` 下；parent 不存在（含 None）时落根层。
+    pub fn add_node(&mut self, parent: Option<u64>, node: Node) {
         if let Some(parent) = parent.and_then(|id| self.find_node_mut(id)) {
             parent.children.push(node);
         } else {
             self.nodes.push(node);
         }
-        true
     }
 
     /// 从原位置摘除并挂到 `parent` 下；不能把节点移动到它自己或后代里。
+    /// 返回 false 表示非法移动（自己/后代，或节点不存在）；目标 parent 不存在时
+    /// **刻意落根层**（与 add_node 一致，测试 `moving_preserves_subtrees_and_rejects_cycles` 已固化此行为）。
     pub fn move_node(&mut self, id: u64, parent: Option<u64>) -> bool {
         if Some(id) == parent {
             return false;
@@ -394,7 +401,8 @@ impl Store {
         let Some(node) = self.take_node(id) else {
             return false;
         };
-        self.add_node(parent, node)
+        self.add_node(parent, node);
+        true
     }
 
     pub fn remove_node(&mut self, id: u64) -> bool {

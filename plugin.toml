@@ -1,6 +1,6 @@
 id = "lwf.oi-bookmark"
 name = "oi-bookmark"
-version = "0.3.11"
+version = "0.3.14"
 description = "分组书签：在代码行尾与行号槽标记书签，从侧边树面板一键跳转。"
 authors = ["lwf"]
 license = "MIT"

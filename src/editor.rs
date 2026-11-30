@@ -31,6 +31,19 @@ fn store_for_file(path: &str) -> Option<Store> {
     Some(Store::load(&host::project_of(path)?.root().ok()?))
 }
 
+/// 取「当前文件」的路径与（若来自聚焦编辑器则有的）光标行：
+/// 优先聚焦的编辑器，面板操作时 ctx.editor() 可能为空，退回活动标签页（此时无光标行）。
+fn active_file(ctx: &Invocation) -> Option<(String, Option<u32>)> {
+    if let Some(editor) = ctx.editor() {
+        return Some((editor.path(), Some(cursor_line(&editor))));
+    }
+    let active = host::open_editors()
+        .ok()?
+        .into_iter()
+        .find(|e| e.active)?;
+    Some((active.path, None))
+}
+
 /// 返回书签锚点在文本中的行号：找到锚点就用锚点行，空锚点退回记录行号。
 ///
 /// 非空锚点却找不到（例如切到别分支、或该行文字已被改掉）时返回 `None`——
@@ -95,13 +108,11 @@ impl BookmarkPlugin {
         let Ok(open) = host::open_editors() else {
             return;
         };
-        let (path, line) = match ctx.editor() {
-            Some(e) => (e.path(), cursor_line(&e)),
-            None => match open.iter().find(|e| e.active) {
-                Some(e) => (e.path.clone(), 0),
-                None => return,
-            },
+        let Some((path, cursor)) = active_file(ctx) else {
+            return;
         };
+        // 光标只对聚焦编辑器有意义，退回活动标签页时按行 0 处理。
+        let line = cursor.unwrap_or(0);
         // 只在目标文件干净时重开，避免触发保存对话框。
         if !open.iter().any(|e| e.path == path && !e.dirty) {
             return;
@@ -127,23 +138,16 @@ impl BookmarkPlugin {
     pub(super) fn apply_decorations(&self, ctx: &Invocation) {
         let Some(project) = ctx.project() else { return };
         // 从书签面板操作时焦点不在编辑器，ctx.editor() 可能为空，退回「当前活动标签页 + 磁盘文本」。
-        let (path, text) = match ctx
-            .editor()
-            .and_then(|e| e.document().ok().map(|d| (e.path(), d.text)))
-        {
-            Some(pair) => pair,
-            None => {
-                let Some(open) = host::open_editors()
-                    .ok()
-                    .and_then(|es| es.into_iter().find(|e| e.active))
-                else {
-                    return;
-                };
-                let Ok(text) = project.read_file(&open.path) else {
-                    return;
-                };
-                (open.path, text)
-            }
+        let Some((path, _)) = active_file(ctx) else {
+            return;
+        };
+        // 聚焦编辑器用其（含未保存的）文本；否则退回磁盘文本。
+        let text = match ctx.editor().and_then(|e| e.document().ok().map(|d| d.text)) {
+            Some(text) => text,
+            None => match project.read_file(&path) {
+                Ok(text) => text,
+                Err(_) => return,
+            },
         };
         self.decorate(&path, &text);
     }
