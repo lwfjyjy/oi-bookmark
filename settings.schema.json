@@ -1,0 +1,10 @@
+{
+  "properties": {
+    "defaultExpanded": {
+      "type": "boolean",
+      "title": "默认展开",
+      "description": "打开书签树面板时，分组/带子书签的条目是否默认展开；关闭后仍可点展开箭头或「全部展开/全部收起」。",
+      "default": true
+    }
+  }
+}

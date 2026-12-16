@@ -14,7 +14,7 @@ mod oi_bookmark;
 mod ui;
 
 use model::{Node, Store, parse_key};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use openidea_plugin::{
     Context, Error, Event, EventKind, Invocation, Plugin, host, register_plugin,
@@ -73,9 +73,11 @@ impl Draft {
 pub struct BookmarkPlugin {
     pub(crate) selected: Option<String>,
     pub(crate) draft: Option<Draft>,
-    /// 被显式收起的节点 key 集合（g:/b:）。为空表示全部展开（默认）。
-    /// 「全部展开/收起」与单击单个分组的展开箭头都改这一份状态，刷新后保持一致。
-    pub(crate) collapsed: HashSet<String>,
+    /// 展开状态的显式覆盖（key → 是否展开；g:/b:）。没有记录的节点用设置
+    /// 「默认展开」（host::setting_bool("defaultExpanded")）的值。
+    /// 「全部展开/收起」与单击单个分组的展开箭头都改这一份状态，刷新后保持一致；
+    /// 设置页改了「默认展开」后清空覆盖，让新默认立即生效。
+    pub(crate) expanded: HashMap<String, bool>,
     /// 是否已提示过「自动刷新装订区图标需要 ide.commands 权限」，避免每次保存都弹。
     refresh_warned: std::cell::Cell<bool>,
     /// 下次渲染「失效标记」时要扫描的范围（见 [`ScanScope`]）。
@@ -161,6 +163,8 @@ impl Plugin for BookmarkPlugin {
         let _ = host::subscribe(EventKind::FileSaved);
         let _ = host::subscribe(EventKind::FilesChanged);
         let _ = host::subscribe(EventKind::VcsChanged);
+        // 设置变化：清掉展开覆盖，让「默认展开」的新值立即生效（见 handle_events）。
+        let _ = host::subscribe(EventKind::SettingsChanged);
         Ok(())
     }
 
@@ -170,6 +174,8 @@ impl Plugin for BookmarkPlugin {
         // 从本批事件推断扫描范围：只要出现结构性变化就全扫，否则只扫被改到的文件。
         let mut paths = HashSet::new();
         let mut all = false;
+        // 设置变化不是结构变化：只清展开覆盖，不触发全量失效扫描。
+        let mut settings_changed = false;
         for event in events {
             match event {
                 Event::DocumentChanged(change) => {
@@ -177,6 +183,11 @@ impl Plugin for BookmarkPlugin {
                 }
                 Event::FileSaved(path) => {
                     paths.insert(path.clone());
+                }
+                // 设置页改动（本插件目前只有「默认展开」一项）：清掉显式展开覆盖，
+                // 下次渲染按新默认计算每个节点的开合。
+                Event::Other { kind, .. } if kind == "settings-changed" => {
+                    settings_changed = true;
                 }
                 // 文件增删、分支切换：书签 json 可能被外部改写（如切分支），
                 // 这类结构性变化统一标全量扫描，并在循环后让缓存失效。
@@ -196,6 +207,10 @@ impl Plugin for BookmarkPlugin {
         } else {
             ScanScope::Only(paths)
         };
+        // 「默认展开」设置变了：显式覆盖全部作废，新默认对所有节点生效。
+        if settings_changed {
+            self.expanded.clear();
+        }
         host::refresh_view(VIEW_ID);
     }
 }
@@ -414,6 +429,7 @@ mod tests {
         assert!(subs.contains(&EventKind::DocumentChanged));
         assert!(subs.contains(&EventKind::FileSaved));
         assert!(subs.contains(&EventKind::VcsChanged));
+        assert!(subs.contains(&EventKind::SettingsChanged));
 
         // 收到事件后应请求刷新书签视图。
         plugin.handle_events(&[], &host.invocation());
@@ -804,6 +820,101 @@ mod tests {
             .handle(VIEW_ID, ViewEvent::Button("expand-all".into()), &ctx)
             .unwrap();
         assert!(expanded_of(&mut plugin));
+    }
+
+    #[test]
+    fn default_expanded_false_starts_collapsed_and_toggles_still_work() {
+        // 设置「默认展开」= false：带子节点的分组初始收起；
+        // 展开箭头 / 全部展开 / 全部收起 在该默认值下仍然各自正确。
+        let host = mock();
+        host.set_setting("defaultExpanded", "false");
+        let ctx = host.invocation();
+        let mut store = Store::load("/proj");
+        let group = store.add_group("组", None);
+        let child = store.new_id();
+        store.add_node(
+            Some(group),
+            Node {
+                id: child,
+                name: "子".into(),
+                kind: Kind::Bookmark,
+                ..Default::default()
+            },
+        );
+        store.save("/proj");
+        let mut plugin = BookmarkPlugin::default();
+
+        let group_key = format!("g:{group}");
+        let expanded_of =
+            |p: &mut BookmarkPlugin| match &p.render(VIEW_ID, None, &ctx).unwrap().body {
+                Body::Tree(items) => items.iter().find(|i| i.key == group_key).unwrap().expanded,
+                _ => panic!("应为树"),
+            };
+
+        // 默认收起。
+        assert!(!expanded_of(&mut plugin));
+        // 点展开箭头 → 展开（显式覆盖）。
+        plugin
+            .handle(VIEW_ID, ViewEvent::Expand(group_key.clone()), &ctx)
+            .unwrap();
+        assert!(expanded_of(&mut plugin));
+        // 全部收起 → 即使默认是收起，也写显式覆盖，仍是收起。
+        plugin
+            .handle(VIEW_ID, ViewEvent::Button("collapse-all".into()), &ctx)
+            .unwrap();
+        assert!(!expanded_of(&mut plugin));
+        // 全部展开 → 默认收起时必须写显式覆盖（不能只清空），分组才真的展开。
+        plugin
+            .handle(VIEW_ID, ViewEvent::Button("expand-all".into()), &ctx)
+            .unwrap();
+        assert!(expanded_of(&mut plugin));
+    }
+
+    #[test]
+    fn settings_changed_resets_expanded_overrides() {
+        // 收到 settings-changed 事件（设置页改了「默认展开」）：
+        // 清掉显式展开覆盖并刷新视图，新默认对下一次渲染生效；且不当作结构变化（不标失效）。
+        let host = mock();
+        host.set_setting("defaultExpanded", "false");
+        let ctx = host.invocation();
+        let mut store = Store::load("/proj");
+        let group = store.add_group("组", None);
+        let child = store.new_id();
+        store.add_node(
+            Some(group),
+            Node {
+                id: child,
+                name: "子".into(),
+                kind: Kind::Bookmark,
+                ..Default::default()
+            },
+        );
+        store.save("/proj");
+        let mut plugin = BookmarkPlugin::default();
+
+        let group_key = format!("g:{group}");
+        let expanded_of =
+            |p: &mut BookmarkPlugin| match &p.render(VIEW_ID, None, &ctx).unwrap().body {
+                Body::Tree(items) => items.iter().find(|i| i.key == group_key).unwrap().expanded,
+                _ => panic!("应为树"),
+            };
+
+        // 先把分组显式展开（覆盖了默认收起）。
+        plugin
+            .handle(VIEW_ID, ViewEvent::Expand(group_key.clone()), &ctx)
+            .unwrap();
+        assert!(expanded_of(&mut plugin));
+
+        // 设置变化事件到达：覆盖被清空，回到新默认（false → 收起），视图被刷新。
+        plugin.handle_events(
+            &[Event::Other {
+                kind: "settings-changed".into(),
+                data: r#"["defaultExpanded"]"#.into(),
+            }],
+            &ctx,
+        );
+        assert!(!expanded_of(&mut plugin), "设置变化后应回到新默认（收起）");
+        assert!(host.refreshed_views().iter().any(|v| v == VIEW_ID));
     }
 
     #[test]

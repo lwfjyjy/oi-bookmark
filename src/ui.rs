@@ -56,13 +56,15 @@ fn missing_ids(store: &Store, ctx: &Invocation, scan: &ScanScope) -> HashSet<u64
 }
 
 /// 递归把节点压成扁平树（父节点一定先于子节点出现）。
-/// `collapsed` 是已显式收起的节点 key 集合，命中则收起，否则展开。
-/// 这样「全部展开/收起」与单击单个分组的开合共用同一份状态，刷新后不会丢。
+/// 节点是否展开：先看 `expanded` 里的显式覆盖，没有记录则用 `default_expanded`
+/// （设置「默认展开」）。这样「全部展开/收起」与单击单个分组的开合共用同一份状态，
+/// 刷新后不会丢，也能支持「默认收起」。
 fn push_nodes(
     items: &mut Vec<TreeItem>,
     nodes: &[Node],
     parent: Option<&str>,
-    collapsed: &HashSet<String>,
+    expanded: &HashMap<String, bool>,
+    default_expanded: bool,
     missing: &HashSet<u64>,
 ) {
     for node in nodes {
@@ -70,7 +72,8 @@ fn push_nodes(
         // 只有真的有子节点时才加展开箭头；叶子节点不显示。
         let mut item = TreeItem::new(&key, &node.name);
         if !node.children.is_empty() {
-            item = item.expandable(!collapsed.contains(&key));
+            let open = expanded.get(&key).copied().unwrap_or(default_expanded);
+            item = item.expandable(open);
         }
         // 书签在当前文件里找不到锚点 → 打「失效」标记，提示可能来自别的分支或代码已改。
         if node.is_bookmark() && missing.contains(&node.id) {
@@ -80,7 +83,14 @@ fn push_nodes(
             item = item.parent(p);
         }
         items.push(item);
-        push_nodes(items, &node.children, Some(&key), collapsed, missing);
+        push_nodes(
+            items,
+            &node.children,
+            Some(&key),
+            expanded,
+            default_expanded,
+            missing,
+        );
     }
 }
 
@@ -131,13 +141,25 @@ fn draft_view(store: &Store, d: &Draft) -> View {
     })
 }
 
-fn tree_view(store: &Store, collapsed: &HashSet<String>, missing: &HashSet<u64>) -> View {
+fn tree_view(
+    store: &Store,
+    expanded: &HashMap<String, bool>,
+    default_expanded: bool,
+    missing: &HashSet<u64>,
+) -> View {
     let total = store.count_bookmarks();
     let body = if total == 0 {
         Body::Message("还没有书签。在编辑器里按 Shift+Alt+D 添加。".into())
     } else {
         let mut items = Vec::new();
-        push_nodes(&mut items, store.nodes(), None, collapsed, missing);
+        push_nodes(
+            &mut items,
+            store.nodes(),
+            None,
+            expanded,
+            default_expanded,
+            missing,
+        );
         Body::Tree(items)
     };
     // 工具栏只保留图标按钮，鼠标悬浮显示名称（title = label）：
@@ -185,11 +207,14 @@ impl Views for BookmarkPlugin {
             None => return Ok(View::message("请先打开一个项目")),
         };
         let store = Store::load(&root);
+        // 每次渲染现读「默认展开」设置：设置页改完立即生效，无需重启。
+        let default_expanded = host::setting_bool("defaultExpanded").unwrap_or(true);
         Ok(match &self.draft {
             Some(draft) => draft_view(&store, draft),
             None => tree_view(
                 &store,
-                &self.collapsed,
+                &self.expanded,
+                default_expanded,
                 &missing_ids(&store, ctx, &self.scan),
             ),
         })
@@ -230,21 +255,18 @@ impl Views for BookmarkPlugin {
                     self.refresh(ctx, true);
                     self.refresh_editor_markers(ctx);
                 }
-                // 全部收起：把当前所有有子节点的分组/书签 key 都标为收起。
-                "collapse-all" => {
+                // 全部展开/收起：给当前所有「有子节点」的 key 写显式覆盖。
+                // 不能只清空覆盖回到默认——默认收起(false)时清空反而会让它们全部展开。
+                "collapse-all" | "expand-all" => {
+                    let open = id == "expand-all";
                     let root = ctx.project().map(|p| p.root()).transpose()?;
-                    self.collapsed.clear();
+                    self.expanded.clear();
                     if let Some(root) = root {
                         let store = Store::load(&root);
                         let mut keys = Vec::new();
                         collect_parent_keys(store.nodes(), &mut keys);
-                        self.collapsed.extend(keys);
+                        self.expanded.extend(keys.into_iter().map(|k| (k, open)));
                     }
-                    host::refresh_view(VIEW_ID);
-                }
-                // 全部展开：清空收起集合，回到全部展开。
-                "expand-all" => {
-                    self.collapsed.clear();
                     host::refresh_view(VIEW_ID);
                 }
                 // 提示按钮：弹出完整说明（鼠标悬浮提示之外的兜底查看方式）。
@@ -270,14 +292,14 @@ impl Views for BookmarkPlugin {
             }
             // 双击书签跳转；分组不处理。
             ViewEvent::Activate(key) if key.starts_with("b:") => self.jump(ctx, &key)?,
-            // 单击分组/书签前的展开箭头：只改这一个节点的展开状态并刷新，
-            // 这样「全部收起」后仍能单独展开某个分组。
+            // 单击分组/书签前的展开箭头：写这一个节点的显式覆盖并刷新，
+            // 这样任何默认值下「全部收起」后仍能单独展开某个分组。
             ViewEvent::Expand(key) => {
-                self.collapsed.remove(&key);
+                self.expanded.insert(key, true);
                 host::refresh_view(VIEW_ID);
             }
             ViewEvent::Collapse(key) => {
-                self.collapsed.insert(key);
+                self.expanded.insert(key, false);
                 host::refresh_view(VIEW_ID);
             }
             ViewEvent::Select(key) => self.selected = Some(key),

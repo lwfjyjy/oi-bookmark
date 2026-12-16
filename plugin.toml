@@ -1,6 +1,6 @@
 id = "lwf.oi-bookmark"
 name = "oi-bookmark"
-version = "0.3.16"
+version = "0.3.17"
 description = "分组书签：在代码行尾与行号槽标记书签，从侧边树面板一键跳转。"
 authors = ["lwf"]
 license = "MIT"
@@ -11,7 +11,8 @@ engines.openidea = "^1.6"
 wasm = "dist/plugin.wasm"
 
 # 按需加载：显示「书签」视图、打开对应语言文件、执行命令时激活；
-# 另外订阅文档改动/文件保存/文件变化/分支切换事件，让书签树的「失效」标记随编辑实时刷新
+# 另外订阅文档改动/文件保存/文件变化/分支切换事件，让书签树的「失效」标记随编辑实时刷新；
+# 订阅设置变化，改「默认展开」后面板立即按新默认重绘
 # （on-event 会在启动时即订阅对应事件，事件到来时激活插件）。
 activation = [
     "on-view:bookmarks",
@@ -20,6 +21,7 @@ activation = [
     "on-event:file-saved",
     "on-event:files-changed",
     "on-event:vcs-changed",
+    "on-event:settings-changed",
 ]
 
 [capabilities]
@@ -167,3 +169,8 @@ icon = "icons/bookmark-gutter.svg"
 [[contributes.providers]]
 kinds = ["gutter-actions", "line-markers"]
 languages = ["*"]
+
+# 设置页：设置 › 插件 › oi-bookmark，目前只有「默认展开」一项（schema 见 settings.schema.json）。
+[contributes.settings]
+title = "oi-bookmark"
+schema = "settings.schema.json"
