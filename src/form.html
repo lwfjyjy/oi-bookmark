@@ -1,0 +1,1271 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>书签</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--openidea-fg);
+    font-family: var(--openidea-font-ui, sans-serif);
+    font-size: var(--openidea-font-size, 13px);
+    -webkit-font-smoothing: antialiased;
+  }
+  body { overflow-x: hidden; }
+  [hidden] { display: none !important; }
+
+  /* ---- 滚动条：全部改细、低对比；颜色只引用主题变量 ---- */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--openidea-fg-muted) 45%, transparent) transparent;
+  }
+  *::-webkit-scrollbar { width: 8px; height: 8px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--openidea-fg-muted) 45%, transparent);
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+  }
+  *::-webkit-scrollbar-thumb:hover { background: var(--openidea-fg-muted); }
+  *::-webkit-scrollbar-corner { background: transparent; }
+
+  .oi-app { width: 100%; }
+  .oi-loading {
+    padding: 16px 12px;
+    color: var(--openidea-fg-muted);
+  }
+  .oi-fatal {
+    padding: 16px 12px;
+    color: var(--openidea-danger);
+    line-height: 1.5;
+  }
+
+  /* ---- 表单骨架 ---- */
+  .oi-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+    margin: 0;
+    padding: 10px 12px 12px;
+  }
+  .oi-form-title {
+    margin: 0;
+    color: var(--openidea-fg-strong);
+    font-size: 1.15em;
+    font-weight: 600;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .oi-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .oi-label {
+    color: var(--openidea-fg-muted);
+    font-size: 0.92em;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  /* ---- 输入框 / 文本域 ---- */
+  .oi-input,
+  .oi-textarea {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 5px 7px;
+    color: var(--openidea-fg);
+    background: var(--openidea-bg-input);
+    border: 1px solid var(--openidea-border);
+    border-radius: 4px;
+    font-family: inherit;
+    font-size: inherit;
+    line-height: 1.4;
+  }
+  .oi-input:focus,
+  .oi-textarea:focus {
+    outline: 1px solid var(--openidea-focus-ring);
+    outline-offset: -1px;
+    border-color: var(--openidea-focus-ring);
+  }
+  .oi-textarea {
+    resize: vertical;
+    min-height: 4.6em;
+    max-height: 40vh;
+  }
+
+  /* ---- 级联选择字段（可输入搜索） ---- */
+  .oi-cascader { position: relative; }
+  .oi-cascader-control {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    min-width: 0;
+    padding: 0 7px;
+    color: var(--openidea-fg);
+    background: var(--openidea-bg-input);
+    border: 1px solid var(--openidea-border);
+    border-radius: 4px;
+    cursor: text;
+  }
+  .oi-cascader-control:hover { background: var(--openidea-bg-hover); }
+  .oi-cascader-control:focus-within {
+    outline: 1px solid var(--openidea-focus-ring);
+    outline-offset: -1px;
+    border-color: var(--openidea-focus-ring);
+  }
+  .oi-cascader-search-icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    color: var(--openidea-fg-muted);
+    pointer-events: none;
+  }
+  .oi-cascader-input {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 5px 0;
+    color: var(--openidea-fg);
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    outline: none;
+    font: inherit;
+    line-height: 1.4;
+  }
+  .oi-cascader-input::placeholder { color: var(--openidea-fg-muted); }
+  .oi-cascader-arrow {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    color: var(--openidea-fg-muted);
+    cursor: pointer;
+  }
+  .oi-cascader-arrow svg { display: block; transition: transform 120ms ease; }
+  .oi-cascader-input[aria-expanded="true"] ~ .oi-cascader-arrow svg { transform: rotate(180deg); }
+
+  /* ---- 级联面板：最外层横向滚动，每列独立纵向滚动 ---- */
+  .oi-cascader-panel {
+    position: absolute;
+    left: 0;
+    top: calc(100% + 4px);
+    z-index: 1000;
+    width: min(100%, 360px);
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    background: var(--openidea-bg-elevated);
+    color: var(--openidea-fg);
+    border: 1px solid var(--openidea-border);
+    border-radius: 6px;
+    box-shadow: 0 6px 20px color-mix(in srgb, var(--openidea-fg-strong) 18%, transparent);
+  }
+  .oi-cascader-panel.is-above { top: auto; bottom: calc(100% + 4px); }
+  .oi-cascader-columns { display: flex; align-items: stretch; width: max-content; min-width: 100%; }
+  .oi-cascader-column {
+    flex: 0 0 auto;
+    width: 150px;
+    max-height: 220px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 4px;
+    border-right: 1px solid var(--openidea-border);
+  }
+  .oi-cascader-column:last-child { border-right: 0; }
+  @media (max-width: 260px) {
+    .oi-cascader-column { width: 118px; }
+  }
+
+  .oi-cascader-node {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 4px 5px;
+    color: var(--openidea-fg);
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    font: inherit;
+    line-height: 1.3;
+    text-align: left;
+    cursor: pointer;
+  }
+  .oi-cascader-node:hover:not(:disabled) { background: var(--openidea-bg-hover); }
+  .oi-cascader-node:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1px var(--openidea-focus-ring);
+  }
+  .oi-cascader-node.is-selected { background: var(--openidea-bg-selected); }
+  .oi-cascader-node:disabled { color: var(--openidea-fg-muted); cursor: not-allowed; }
+  .oi-cascader-node:disabled .oi-node-icon { color: var(--openidea-fg-muted); }
+  .oi-cascader-node--root {
+    margin-bottom: 3px;
+    border-bottom: 1px solid var(--openidea-border);
+    border-radius: 4px 4px 0 0;
+  }
+  .oi-node-icon { flex: 0 0 auto; display: inline-flex; align-items: center; }
+  .oi-node-icon--group { color: var(--openidea-info); }
+  .oi-node-icon--bookmark { color: var(--openidea-accent); }
+  .oi-node-icon--root { color: var(--openidea-fg-muted); }
+  .oi-node-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .oi-node-arrow {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    color: var(--openidea-fg-muted);
+  }
+
+  /* ---- 搜索结果列表（输入非空关键词时替代多列） ---- */
+  .oi-cascader-search-list {
+    max-height: 220px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 4px;
+  }
+  .oi-cascader-search-item {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 4px 5px;
+    color: var(--openidea-fg);
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    font: inherit;
+    line-height: 1.35;
+    text-align: left;
+    cursor: pointer;
+  }
+  .oi-cascader-search-item:hover { background: var(--openidea-bg-hover); }
+  .oi-cascader-search-item:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1px var(--openidea-focus-ring);
+  }
+  .oi-cascader-search-item.is-selected { background: var(--openidea-bg-selected); }
+  .oi-cascader-search-item.is-active {
+    background: var(--openidea-bg-hover);
+    box-shadow: inset 0 0 0 1px var(--openidea-focus-ring);
+  }
+  .oi-cascader-search-path {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .oi-cascader-mark {
+    padding: 0 1px;
+    color: var(--openidea-fg-strong);
+    background: var(--openidea-bg-selected);
+    border-radius: 2px;
+  }
+  .oi-cascader-empty {
+    padding: 10px 8px;
+    color: var(--openidea-fg-muted);
+    font-size: 0.92em;
+    line-height: 1.4;
+  }
+
+  /* ---- 报错 / 底部按钮 ---- */
+  .oi-error {
+    color: var(--openidea-danger);
+    font-size: 0.92em;
+    line-height: 1.35;
+  }
+  .oi-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .oi-btn {
+    margin: 0;
+    padding: 5px 14px;
+    color: var(--openidea-fg);
+    background: var(--openidea-bg);
+    border: 1px solid var(--openidea-border);
+    border-radius: 4px;
+    font: inherit;
+    line-height: 1.4;
+    cursor: pointer;
+  }
+  .oi-btn:hover:not(:disabled) { background: var(--openidea-bg-hover); }
+  .oi-btn:focus-visible { outline: 1px solid var(--openidea-focus-ring); outline-offset: 1px; }
+  .oi-btn--primary {
+    color: var(--openidea-fg-on-accent);
+    background: var(--openidea-accent);
+    border-color: var(--openidea-accent);
+  }
+  .oi-btn--primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--openidea-accent) 88%, var(--openidea-fg-strong));
+  }
+  .oi-btn:disabled { opacity: 0.55; cursor: default; }
+</style>
+</head>
+<body>
+<div id="app" class="oi-app"><div class="oi-loading" role="status">加载中…</div></div>
+<script>
+window.__OI_STATE__ = /*__OI_STATE__*/null;
+
+(function () {
+  'use strict';
+
+  /* ================================================================
+   * 常量
+   * ================================================================ */
+
+  const ROOT_LABEL = '（根目录）';
+  const UNNAMED = '（未命名）';
+  const ERR_NAME_EMPTY = '书签名不能为空';
+  const ERR_FATAL = '书签表单加载失败，请点击书签树刷新后重试';
+  const STATE_DEBOUNCE_MS = 200;
+  const SAVE_LOCK_MS = 1200;
+
+  // 内联 SVG 图标：统一 currentColor 着色，随主题变色，不写死颜色。
+  const ICONS = {
+    chevronDown: '<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M3.5 6 8 10.5 12.5 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    chevronRight: '<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    group: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.9 4.4c0-.6.5-1.1 1.1-1.1h2.6c.4 0 .8.2 1 .5l1 1.1h5.4c.6 0 1.1.5 1.1 1.1v5.4c0 .6-.5 1.1-1.1 1.1H3c-.6 0-1.1-.5-1.1-1.1V4.4Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
+    bookmark: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 2.8h8v10.4L8 10.9l-4 2.3V2.8Z" fill="currentColor"/></svg>',
+    root: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 7.5 8 2.5l5.5 5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 7v5.5h8V7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
+    search: '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10.3 10.3 3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>'
+  };
+
+  /* ================================================================
+   * 与宿主通信（window.openidea.postMessage）
+   * ================================================================ */
+
+  // 真实环境一定有 window.openidea；本地静态测试时允许缺省。
+  const api = window.openidea && typeof window.openidea.postMessage === 'function'
+    ? window.openidea
+    : { postMessage: function () {} };
+
+  function post(message) {
+    try {
+      api.postMessage(JSON.stringify(message));
+    } catch (err) {
+      console.error('[oi-bookmark] 向宿主发送消息失败', err);
+    }
+  }
+
+  /* ================================================================
+   * 数据模型
+   *   byKey        —— key → 节点
+   *   children     —— 父 key → 有序子节点数组
+   *   top          —— 顶层节点（parent 为 null）
+   *   parentKey    —— 当前父节点 key；null 表示根目录
+   *   selfKey      —— 编辑时自身 key（自身及后代禁用）
+   *   expandedPath —— 当前面板里展开子节点的 key 链（每项一列）
+   *   query        —— 搜索框输入的关键词（去空白后非空即搜索模式）
+   *   searchActive —— 搜索结果里键盘高亮的项下标；-1 表示没有
+   *   searchResults—— 当前搜索结果快照（供键盘选择复用）
+   * ================================================================ */
+
+  const model = {
+    title: '书签',
+    name: '',
+    desc: '',
+    selfKey: null,
+    parentKey: null,
+    byKey: new Map(),
+    children: new Map(),
+    top: [],
+    expandedPath: [],
+    query: '',
+    searchActive: -1,
+    searchResults: [],
+    open: false
+  };
+
+  function buildModel(state) {
+    const s = state && typeof state === 'object' ? state : {};
+    model.title = typeof s.title === 'string' && s.title ? s.title : '书签';
+    model.name = typeof s.name === 'string' ? s.name : '';
+    model.desc = typeof s.desc === 'string' ? s.desc : '';
+    model.selfKey = typeof s.selfKey === 'string' && s.selfKey ? s.selfKey : null;
+    model.parentKey = typeof s.parentKey === 'string' && s.parentKey ? s.parentKey : null;
+    model.byKey = new Map();
+    model.children = new Map();
+    model.top = [];
+    model.expandedPath = [];
+    model.query = '';
+    model.searchActive = -1;
+    model.searchResults = [];
+    model.open = false;
+
+    const raws = Array.isArray(s.nodes) ? s.nodes : [];
+    for (let i = 0; i < raws.length; i++) {
+      const raw = raws[i];
+      if (!raw || typeof raw !== 'object') continue;
+      const key = typeof raw.key === 'string' ? raw.key : '';
+      if (!key || model.byKey.has(key)) continue; // 缺 key / 重复 key 的脏数据跳过
+      model.byKey.set(key, {
+        key: key,
+        parent: typeof raw.parent === 'string' && raw.parent ? raw.parent : null,
+        name: typeof raw.name === 'string' ? raw.name : '',
+        kind: raw.kind === 'group' ? 'group' : 'bookmark',
+        depth: Number.isFinite(raw.depth) ? raw.depth : 0,
+        hasChildren: !!raw.hasChildren
+      });
+    }
+
+    // 父指针兜底：父不存在或指向自己 → 当作顶层；
+    // 若祖先链成环，则把环上第一个遇到的节点断开为顶层，避免遍历死循环。
+    for (const node of model.byKey.values()) {
+      if (node.parent !== null && (!model.byKey.has(node.parent) || node.parent === node.key)) node.parent = null;
+    }
+    for (const node of model.byKey.values()) {
+      if (node.parent === null) continue;
+      const seen = new Set([node.key]);
+      let cur = node.parent;
+      while (cur !== null) {
+        if (seen.has(cur)) { node.parent = null; break; }
+        seen.add(cur);
+        const p = model.byKey.get(cur);
+        cur = p ? p.parent : null;
+      }
+    }
+
+    for (const node of model.byKey.values()) {
+      if (node.parent === null) {
+        model.top.push(node);
+      } else {
+        if (!model.children.has(node.parent)) model.children.set(node.parent, []);
+        model.children.get(node.parent).push(node);
+      }
+    }
+
+    if (model.selfKey !== null && !model.byKey.has(model.selfKey)) model.selfKey = null;
+    if (model.parentKey !== null && !model.byKey.has(model.parentKey)) model.parentKey = null;
+  }
+
+  function childrenOf(key) {
+    return model.children.get(key) || [];
+  }
+
+  // 从 key 沿 parent 向上回溯出「根 → 该节点」的完整路径；带防环保护。
+  function parentPath(key) {
+    const path = [];
+    const seen = new Set();
+    let cur = key;
+    while (cur !== null && cur !== undefined && !seen.has(cur)) {
+      seen.add(cur);
+      const node = model.byKey.get(cur);
+      if (!node) break;
+      path.unshift(node);
+      cur = node.parent;
+    }
+    return path;
+  }
+
+  // 禁用判断：候选节点是自己，或自己的后代（沿 parent 链向上能遇到 selfKey）。
+  function isDisabled(key) {
+    if (model.selfKey === null) return false;
+    const seen = new Set();
+    let cur = key;
+    while (cur !== null && cur !== undefined && !seen.has(cur)) {
+      seen.add(cur);
+      if (cur === model.selfKey) return true;
+      const node = model.byKey.get(cur);
+      if (!node) break;
+      cur = node.parent;
+    }
+    return false;
+  }
+
+  // 由 key 算出应展开的层级链：路径上真正有子节点的节点才展开一列。
+  function expandedPathFor(key) {
+    if (key === null) return [];
+    return parentPath(key)
+      .filter(function (node) { return childrenOf(node.key).length > 0; })
+      .map(function (node) { return node.key; });
+  }
+
+  function pathLabelFor(key) {
+    if (key === null) return ROOT_LABEL;
+    const path = parentPath(key);
+    if (path.length === 0) return ROOT_LABEL;
+    return path.map(function (node) { return node.name || UNNAMED; }).join(' / ');
+  }
+
+  // 输入框不在搜索状态时，始终显示当前父节点的完整路径。
+  function syncTriggerLabel() {
+    if (!els) return;
+    const label = pathLabelFor(model.parentKey);
+    els.trigger.value = label;
+    els.trigger.title = label;
+  }
+
+  /* ================================================================
+   * 页面元素与状态
+   * ================================================================ */
+
+  let els = null;
+  let stateTimer = 0;
+  let saving = false;
+  let suppressFocusOpen = false; // 代码主动 focus 输入框时，避免被 focus 监听再次打开面板
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function buildForm(app) {
+    app.textContent = '';
+
+    const form = el('form', 'oi-form');
+    form.noValidate = true;
+    form.setAttribute('autocomplete', 'off');
+
+    const title = el('h1', 'oi-form-title', model.title);
+
+    // 书签名：单行输入框
+    const nameField = el('div', 'oi-field');
+    const nameLabel = el('label', 'oi-label', '书签名');
+    nameLabel.htmlFor = 'oi-name';
+    const nameInput = el('input', 'oi-input');
+    nameInput.id = 'oi-name';
+    nameInput.type = 'text';
+    nameInput.value = model.name;
+    nameInput.spellcheck = false;
+    nameInput.setAttribute('autocomplete', 'off');
+    nameInput.setAttribute('aria-describedby', 'oi-error'); // 校验错误 #oi-error 的说明关联
+    nameField.appendChild(nameLabel);
+    nameField.appendChild(nameInput);
+
+    // 父节点：可输入搜索的级联选择字段（输入框本身即搜索框）
+    const cascader = el('div', 'oi-field oi-cascader');
+    const parentLabel = el('label', 'oi-label', '父节点（分组或书签）');
+    parentLabel.id = 'oi-parent-label';
+    parentLabel.htmlFor = 'oi-cascader-trigger';
+
+    const control = el('div', 'oi-cascader-control');
+    const searchIcon = el('span', 'oi-cascader-search-icon');
+    searchIcon.setAttribute('aria-hidden', 'true');
+    searchIcon.innerHTML = ICONS.search;
+    const trigger = el('input', 'oi-cascader-input');
+    trigger.type = 'text';
+    trigger.id = 'oi-cascader-trigger';
+    trigger.value = pathLabelFor(model.parentKey);
+    trigger.title = trigger.value;
+    trigger.setAttribute('placeholder', '搜索父节点…');
+    trigger.setAttribute('role', 'combobox');
+    trigger.setAttribute('aria-autocomplete', 'list');
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-labelledby', 'oi-parent-label');
+    trigger.setAttribute('aria-controls', 'oi-cascader-panel');
+    trigger.setAttribute('autocomplete', 'off');
+    trigger.spellcheck = false;
+    const arrow = el('span', 'oi-cascader-arrow');
+    arrow.setAttribute('aria-hidden', 'true');
+    arrow.innerHTML = ICONS.chevronDown;
+    control.appendChild(searchIcon);
+    control.appendChild(trigger);
+    control.appendChild(arrow);
+
+    const panel = el('div', 'oi-cascader-panel');
+    panel.id = 'oi-cascader-panel';
+    panel.hidden = true;
+    panel.setAttribute('role', 'listbox');
+    panel.setAttribute('aria-label', '父节点');
+    const columns = el('div', 'oi-cascader-columns');
+    const searchList = el('div', 'oi-cascader-search-list');
+    searchList.id = 'oi-cascader-search-list';
+    searchList.hidden = true;
+    searchList.setAttribute('role', 'listbox');
+    searchList.setAttribute('aria-label', '父节点搜索结果');
+    panel.appendChild(columns);
+    panel.appendChild(searchList);
+
+    cascader.appendChild(parentLabel);
+    cascader.appendChild(control);
+    cascader.appendChild(panel);
+
+    // 书签描述：多行文本框，默认约 3 行，可垂直调整高度
+    const descField = el('div', 'oi-field');
+    const descLabel = el('label', 'oi-label', '书签描述（可留空，不影响锚点）');
+    descLabel.htmlFor = 'oi-desc';
+    const descInput = el('textarea', 'oi-textarea');
+    descInput.id = 'oi-desc';
+    descInput.rows = 3;
+    descInput.value = model.desc;
+    descInput.spellcheck = false;
+    descField.appendChild(descLabel);
+    descField.appendChild(descInput);
+
+    const error = el('div', 'oi-error');
+    error.id = 'oi-error';
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+
+    const actions = el('div', 'oi-actions');
+    const save = el('button', 'oi-btn oi-btn--primary', '保存');
+    save.type = 'submit';
+    save.id = 'oi-save';
+    const cancel = el('button', 'oi-btn', '取消');
+    cancel.type = 'button';
+    cancel.id = 'oi-cancel';
+    actions.appendChild(save);
+    actions.appendChild(cancel);
+
+    form.appendChild(title);
+    form.appendChild(nameField);
+    form.appendChild(cascader);
+    form.appendChild(descField);
+    form.appendChild(error);
+    form.appendChild(actions);
+    app.appendChild(form);
+
+    els = {
+      form: form,
+      name: nameInput,
+      desc: descInput,
+      cascader: cascader,
+      control: control,
+      trigger: trigger,
+      arrow: arrow,
+      panel: panel,
+      columns: columns,
+      searchList: searchList,
+      error: error,
+      save: save,
+      cancel: cancel
+    };
+  }
+
+  /* ================================================================
+   * 级联面板渲染
+   * ================================================================ */
+
+  function buildRootOption() {
+    const btn = el('button', 'oi-cascader-node oi-cascader-node--root');
+    btn.type = 'button';
+    btn.dataset.root = 'true';
+    btn.setAttribute('role', 'option');
+    const selected = model.parentKey === null;
+    if (selected) btn.classList.add('is-selected');
+    btn.setAttribute('aria-selected', selected ? 'true' : 'false'); // 每个 option 都显式写 true/false
+    const icon = el('span', 'oi-node-icon oi-node-icon--root');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = ICONS.root;
+    btn.appendChild(icon);
+    btn.appendChild(el('span', 'oi-node-name', ROOT_LABEL));
+    return btn;
+  }
+
+  function buildNodeOption(node) {
+    const disabled = isDisabled(node.key);
+    const hasKids = childrenOf(node.key).length > 0;
+    const btn = el('button', 'oi-cascader-node');
+    btn.type = 'button';
+    btn.dataset.key = node.key;
+    btn.setAttribute('role', 'option');
+    const selected = node.key === model.parentKey;
+    if (selected) btn.classList.add('is-selected');
+    btn.setAttribute('aria-selected', selected ? 'true' : 'false'); // 每个 option 都显式写 true/false
+    if (disabled) {
+      btn.disabled = true;
+      btn.setAttribute('aria-disabled', 'true');
+      btn.title = '不能选择自己或自己的子节点';
+    } else if (node.name) {
+      btn.title = node.name;
+    }
+    const icon = el('span', 'oi-node-icon ' + (node.kind === 'group' ? 'oi-node-icon--group' : 'oi-node-icon--bookmark'));
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = node.kind === 'group' ? ICONS.group : ICONS.bookmark;
+    btn.appendChild(icon);
+    btn.appendChild(el('span', 'oi-node-name', node.name || UNNAMED));
+    if (hasKids) {
+      const arrow = el('span', 'oi-node-arrow');
+      arrow.setAttribute('aria-hidden', 'true');
+      arrow.innerHTML = ICONS.chevronRight;
+      btn.appendChild(arrow);
+    }
+    return btn;
+  }
+
+  function renderCascader() {
+    if (!els) return;
+    els.columns.hidden = false;
+    els.searchList.hidden = true;
+    els.trigger.removeAttribute('aria-activedescendant');
+    els.columns.textContent = '';
+
+    // 第 1 列 = 顶层节点（顶部固定「根目录」项）；之后每列 = expandedPath 中对应节点的子节点。
+    const columnNodes = [model.top];
+    for (let i = 0; i < model.expandedPath.length; i++) {
+      columnNodes.push(childrenOf(model.expandedPath[i]));
+    }
+
+    for (let i = 0; i < columnNodes.length; i++) {
+      const column = el('div', 'oi-cascader-column');
+      column.setAttribute('role', 'group');
+      if (i === 0) column.appendChild(buildRootOption());
+      const list = columnNodes[i];
+      for (let j = 0; j < list.length; j++) column.appendChild(buildNodeOption(list[j]));
+      els.columns.appendChild(column);
+    }
+  }
+
+  /* ---- 搜索：输入非空关键词时，面板切换为「完整路径」搜索结果列表 ---- */
+
+  // 按完整路径做不区分大小写的包含匹配；禁用的节点（自身及后代）直接过滤掉。
+  // 根目录也是候选：路径标签含关键词就命中（如搜「根目录」）。
+  function searchResultsFor(query) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return [];
+    const results = [];
+    if (ROOT_LABEL.toLowerCase().indexOf(q) !== -1) {
+      results.push({ key: null, label: ROOT_LABEL, kind: 'root' });
+    }
+    model.byKey.forEach(function (node) {
+      if (isDisabled(node.key)) return;
+      const label = pathLabelFor(node.key);
+      if (label.toLowerCase().indexOf(q) !== -1) {
+        results.push({ key: node.key, label: label, kind: node.kind });
+      }
+    });
+    return results;
+  }
+
+  // 用文本节点 + <mark> 拼出命中高亮，不拼 innerHTML（节点名来自状态数据）。
+  function appendSearchHighlight(container, text, query) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) { container.appendChild(document.createTextNode(text)); return; }
+    const lower = text.toLowerCase();
+    let from = 0;
+    while (from < text.length) {
+      const at = lower.indexOf(q, from);
+      if (at === -1) {
+        container.appendChild(document.createTextNode(text.slice(from)));
+        break;
+      }
+      if (at > from) container.appendChild(document.createTextNode(text.slice(from, at)));
+      const mark = document.createElement('mark');
+      mark.className = 'oi-cascader-mark';
+      mark.textContent = text.slice(at, at + q.length);
+      container.appendChild(mark);
+      from = at + q.length;
+    }
+  }
+
+  function buildSearchOption(result, index) {
+    const btn = el('button', 'oi-cascader-search-item');
+    btn.type = 'button';
+    btn.id = 'oi-cascader-search-option-' + index;
+    btn.dataset.index = String(index);
+    btn.setAttribute('role', 'option');
+    if (result.key === null) btn.dataset.root = 'true'; else btn.dataset.key = result.key;
+    const selected = (result.key === null && model.parentKey === null) || result.key === model.parentKey;
+    if (selected) btn.classList.add('is-selected');
+    btn.setAttribute('aria-selected', selected ? 'true' : 'false'); // 每个 option 都显式写 true/false
+    if (index === model.searchActive) btn.classList.add('is-active');
+    const icon = el('span', 'oi-node-icon ' + (result.kind === 'group' ? 'oi-node-icon--group' : result.kind === 'root' ? 'oi-node-icon--root' : 'oi-node-icon--bookmark'));
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = result.kind === 'group' ? ICONS.group : result.kind === 'root' ? ICONS.root : ICONS.bookmark;
+    btn.appendChild(icon);
+    const path = el('span', 'oi-cascader-search-path');
+    appendSearchHighlight(path, result.label, model.query);
+    btn.appendChild(path);
+    btn.title = result.label;
+    return btn;
+  }
+
+  function renderSearchResults() {
+    if (!els) return;
+    els.columns.hidden = true;
+    els.searchList.hidden = false;
+    els.searchList.textContent = '';
+    model.searchResults = searchResultsFor(model.query);
+    if (model.searchActive >= model.searchResults.length) model.searchActive = -1;
+    if (model.searchResults.length === 0) {
+      const empty = el('div', 'oi-cascader-empty', '无匹配数据');
+      empty.setAttribute('role', 'status');
+      els.searchList.appendChild(empty);
+      els.trigger.removeAttribute('aria-activedescendant');
+      return;
+    }
+    for (let i = 0; i < model.searchResults.length; i++) {
+      els.searchList.appendChild(buildSearchOption(model.searchResults[i], i));
+    }
+    if (model.searchActive >= 0) {
+      els.trigger.setAttribute('aria-activedescendant', 'oi-cascader-search-option-' + model.searchActive);
+    } else {
+      els.trigger.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  function setSearchActive(index) {
+    model.searchActive = index;
+    renderSearchResults();
+    const active = document.getElementById('oi-cascader-search-option-' + index);
+    if (active && typeof active.scrollIntoView === 'function') {
+      try { active.scrollIntoView({ block: 'nearest' }); } catch (err) { /* 忽略 */ }
+    }
+  }
+
+  function moveSearchActive(delta) {
+    const count = model.searchResults.length;
+    if (!count) return;
+    const next = model.searchActive < 0
+      ? (delta > 0 ? 0 : count - 1)
+      : (model.searchActive + delta + count) % count;
+    setSearchActive(next);
+  }
+
+  function selectSearchResult(index) {
+    const result = model.searchResults[index];
+    if (!result) return;
+    if (result.key !== null && isDisabled(result.key)) return;
+    selectParent(result.key);
+    closePanel();
+    focusTrigger(); // 选完把焦点还给输入框（此时禁止重新触发 focus 打开）
+  }
+
+  function onSearchClick(event) {
+    const target = event.target instanceof Element ? event.target.closest('button.oi-cascader-search-item') : null;
+    if (!target) return;
+    const index = parseInt(target.dataset.index, 10);
+    if (isFinite(index)) selectSearchResult(index);
+  }
+
+  function focusNode(key) {
+    if (!els) return;
+    const buttons = els.columns.querySelectorAll('button.oi-cascader-node');
+    for (let i = 0; i < buttons.length; i++) {
+      if (buttons[i].dataset.key === key) {
+        try { buttons[i].focus({ preventScroll: true }); } catch (err) { /* 聚焦失败不影响功能 */ }
+        return;
+      }
+    }
+  }
+
+  /* ================================================================
+   * 面板开关与视口夹紧
+   * ================================================================ */
+
+  function positionPanel() {
+    if (!els) return;
+    const panel = els.panel;
+    const margin = 4;
+    const vw = window.innerWidth || 0;
+    const vh = window.innerHeight || 0;
+    const cols = els.columns.querySelectorAll('.oi-cascader-column');
+    // 先清掉上一次的定位/限高，再重新量
+    panel.classList.remove('is-above');
+    panel.style.left = '0px';
+    for (let i = 0; i < cols.length; i++) cols[i].style.maxHeight = '';
+    if (els.searchList) els.searchList.style.maxHeight = '';
+
+    let rect = panel.getBoundingClientRect();
+    if (rect.right > vw - margin) {
+      const shift = vw - margin - rect.right; // 负数：向左挪
+      const minShift = margin - rect.left;    // 别越过左边界
+      panel.style.left = Math.round(Math.max(shift, minShift)) + 'px';
+      rect = panel.getBoundingClientRect();
+    }
+    if (rect.bottom > vh - margin) {
+      panel.classList.add('is-above'); // 下方放不下 → 翻到上方
+      if (panel.getBoundingClientRect().top < margin) {
+        // 上方也放不下（视口很矮）：退回下方，并限制列高让其内部滚动，别顶出视口顶部
+        panel.classList.remove('is-above');
+        const avail = vh - margin - panel.getBoundingClientRect().top;
+        if (avail > 40) {
+          for (let i = 0; i < cols.length; i++) {
+            cols[i].style.maxHeight = Math.max(40, avail - 2) + 'px';
+          }
+          if (els.searchList && !els.searchList.hidden) {
+            els.searchList.style.maxHeight = Math.max(40, avail - 2) + 'px';
+          }
+        }
+      }
+    }
+  }
+
+  function openPanel() {
+    if (!els || model.open) return;
+    model.open = true;
+    model.query = '';
+    model.searchActive = -1;
+    model.searchResults = [];
+    model.expandedPath = expandedPathFor(model.parentKey);
+    renderCascader();
+    els.panel.hidden = false;
+    els.trigger.setAttribute('aria-expanded', 'true');
+    positionPanel();
+  }
+
+  function closePanel() {
+    if (!els || !model.open) return;
+    model.open = false;
+    model.query = '';
+    model.searchActive = -1;
+    model.searchResults = [];
+    els.panel.hidden = true;
+    els.trigger.setAttribute('aria-expanded', 'false');
+    els.trigger.removeAttribute('aria-activedescendant');
+    syncTriggerLabel(); // 关闭/失焦后把输入框恢复成当前父节点完整路径
+  }
+
+  function togglePanel() {
+    if (model.open) closePanel(); else openPanel();
+  }
+
+  // 代码主动把焦点还给输入框时用：这次 focus 不应再触发 openPanel（如 Esc 关闭后）。
+  function focusTrigger() {
+    if (!els || document.activeElement === els.trigger) return;
+    suppressFocusOpen = true;
+    try { els.trigger.focus(); } catch (err) { suppressFocusOpen = false; }
+  }
+
+  /* ================================================================
+   * 选中父节点 / 发送表单状态
+   * ================================================================ */
+
+  function selectParent(key) {
+    if (key !== null && (!model.byKey.has(key) || isDisabled(key))) return false;
+    model.parentKey = key;
+    syncTriggerLabel();
+    if (stateTimer) { clearTimeout(stateTimer); stateTimer = 0; }
+    sendState(); // 父节点选择变化：立即同步给 Rust
+    return true;
+  }
+
+  function sendState() {
+    if (!els) return;
+    post({
+      type: 'form-state',
+      name: els.name.value,
+      desc: els.desc.value,
+      parent: model.parentKey
+    });
+  }
+
+  function scheduleState() {
+    if (stateTimer) clearTimeout(stateTimer);
+    stateTimer = setTimeout(function () {
+      stateTimer = 0;
+      sendState();
+    }, STATE_DEBOUNCE_MS);
+  }
+
+  function showError(message) {
+    if (!els) return;
+    els.error.textContent = message;
+    els.error.hidden = false;
+    els.name.setAttribute('aria-invalid', 'true'); // 与 #oi-error 的 aria-describedby 配对
+  }
+
+  function clearError() {
+    if (!els || els.error.hidden) return;
+    els.error.hidden = true;
+    els.error.textContent = '';
+    els.name.removeAttribute('aria-invalid');
+  }
+
+  /* ================================================================
+   * 事件处理
+   * ================================================================ */
+
+  // 面板内点击：根目录选中即关闭；非叶节点选中后展开下一列（面板保持）；叶子节点选中即关闭。
+  function onCascaderClick(event) {
+    const target = event.target instanceof Element ? event.target.closest('button.oi-cascader-node') : null;
+    if (!target || target.disabled) return;
+
+    if (target.dataset.root === 'true') {
+      selectParent(null);
+      closePanel();
+      focusTrigger(); // 关闭后把焦点还给输入框，别丢到 body
+      return;
+    }
+
+    const key = target.dataset.key;
+    if (!key || !model.byKey.has(key) || isDisabled(key)) return;
+    selectParent(key);
+
+    if (childrenOf(key).length > 0) {
+      // 非叶节点：把它的子节点作为下一列展开，面板保持打开，方便继续往下选
+      model.expandedPath = expandedPathFor(key);
+      renderCascader();
+      positionPanel(); // 新列可能超宽/超高，重新夹紧
+      focusNode(key);
+    } else {
+      // 叶子节点：已选中，关闭面板
+      closePanel();
+      focusTrigger(); // 关闭后把焦点还给输入框，别丢到 body
+    }
+  }
+
+  /* ---- 多列级联的键盘导航（焦点在选项按钮上）---- */
+
+  // 把焦点落到最后一列的选中项；没有选中项时按方向落到首项/末项（从输入框进入当前列用）。
+  function focusColumnOption(direction) {
+    if (!els) return;
+    const columns = els.columns.querySelectorAll('.oi-cascader-column');
+    if (!columns.length) return;
+    const options = columns[columns.length - 1].querySelectorAll('button.oi-cascader-node:not(:disabled)');
+    if (!options.length) return;
+    let index = -1;
+    for (let i = 0; i < options.length; i++) {
+      if (options[i].classList.contains('is-selected')) { index = i; break; }
+    }
+    if (index < 0) index = direction > 0 ? 0 : options.length - 1;
+    try { options[index].focus({ preventScroll: true }); } catch (err) { /* 聚焦失败不影响功能 */ }
+  }
+
+  // ↑↓ 同列移动，→ 展开并进入子列，← 收起当前列并回到父列；Enter 由按钮原生 click 走 onCascaderClick。
+  function onCascaderKeyDown(event) {
+    if (event.isComposing) return;
+    const target = event.target instanceof Element ? event.target.closest('button.oi-cascader-node') : null;
+    if (!target || target.disabled) return;
+
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const column = target.closest('.oi-cascader-column');
+      if (!column) return;
+      const options = column.querySelectorAll('button.oi-cascader-node:not(:disabled)');
+      const index = Array.prototype.indexOf.call(options, target);
+      if (index < 0) return;
+      const next = Math.max(0, Math.min(options.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+      try { options[next].focus({ preventScroll: true }); } catch (err) { /* 忽略 */ }
+      return;
+    }
+
+    if (event.key === 'ArrowRight') {
+      const key = target.dataset.key;
+      const node = key ? model.byKey.get(key) : null;
+      if (!node || isDisabled(key) || childrenOf(key).length === 0) return;
+      event.preventDefault();
+      selectParent(key);
+      model.expandedPath = expandedPathFor(key);
+      renderCascader();
+      positionPanel();
+      focusColumnOption(1); // 新列没有 is-selected → 落到第一个可用子节点
+      return;
+    }
+
+    if (event.key === 'ArrowLeft') {
+      const columns = els.columns.querySelectorAll('.oi-cascader-column');
+      const column = target.closest('.oi-cascader-column');
+      const columnIndex = Array.prototype.indexOf.call(columns, column);
+      if (columnIndex <= 0) return; // 第一列没有父列
+      const parentKey = model.expandedPath[columnIndex - 1];
+      if (!parentKey) return;
+      event.preventDefault();
+      model.expandedPath = model.expandedPath.slice(0, columnIndex - 1);
+      renderCascader();
+      positionPanel();
+      focusNode(parentKey);
+    }
+  }
+
+  // 输入框聚焦即打开面板；并把当前路径全选，方便直接键入覆盖。
+  function onTriggerFocus() {
+    if (suppressFocusOpen) { suppressFocusOpen = false; return; }
+    if (!model.open) {
+      model.query = '';
+      model.searchActive = -1;
+      openPanel();
+    }
+    window.setTimeout(function () {
+      if (document.activeElement === els.trigger) {
+        try { els.trigger.select(); } catch (err) { /* 忽略 */ }
+      }
+    }, 0);
+  }
+
+  // 输入框里打字就是搜索：非空关键词 → 搜索结果列表；清空 → 回到多列级联。
+  function onTriggerInput() {
+    if (!els) return;
+    model.query = els.trigger.value.trim();
+    model.searchActive = -1;
+    if (!model.open) {
+      model.open = true;
+      els.panel.hidden = false;
+      els.trigger.setAttribute('aria-expanded', 'true');
+    }
+    if (model.query) {
+      renderSearchResults();
+    } else {
+      model.expandedPath = expandedPathFor(model.parentKey);
+      renderCascader();
+    }
+    positionPanel();
+  }
+
+  function onTriggerKeydown(event) {
+    if (event.isComposing) return; // 输入法组合中的 Enter 交给输入法处理
+    if (event.key === 'Enter') {
+      // 父节点输入框上的 Enter 一律吞掉，绝不冒泡触发表单默认提交（误触 onSave）。
+      // query 为空/面板没开/没有高亮项时什么也不做。
+      event.preventDefault();
+      if (model.open && model.query && model.searchActive >= 0) selectSearchResult(model.searchActive);
+      return;
+    }
+    if (!model.open) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      // 搜索态：移动搜索结果高亮项；多列态：把焦点切进当前（最后一）列的选中项/首末项。
+      if (model.query) moveSearchActive(event.key === 'ArrowDown' ? 1 : -1);
+      else focusColumnOption(event.key === 'ArrowDown' ? 1 : -1);
+    }
+  }
+
+  function onSave(event) {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    if (saving) return;
+    if (!els.name.value.trim()) {
+      showError(ERR_NAME_EMPTY);
+      try { els.name.focus(); } catch (err) { /* 忽略 */ }
+      return;
+    }
+    clearError();
+    saving = true;
+    els.save.disabled = true;
+    els.cancel.disabled = true;
+    post({
+      type: 'form-save',
+      name: els.name.value,
+      desc: els.desc.value,
+      parent: model.parentKey
+    });
+    // 短暂锁定防重复提交；若 Rust 报错没刷新页面，之后仍可再点一次
+    setTimeout(function () {
+      saving = false;
+      els.save.disabled = false;
+      els.cancel.disabled = false;
+    }, SAVE_LOCK_MS);
+  }
+
+  function onCancel() {
+    post({ type: 'form-cancel' });
+  }
+
+  function bindEvents() {
+    els.form.addEventListener('submit', onSave);
+    els.cancel.addEventListener('click', onCancel);
+
+    els.name.addEventListener('input', function () { clearError(); scheduleState(); });
+    els.desc.addEventListener('input', function () { clearError(); scheduleState(); });
+
+    els.trigger.addEventListener('focus', onTriggerFocus);
+    els.trigger.addEventListener('input', onTriggerInput);
+    els.trigger.addEventListener('keydown', onTriggerKeydown);
+    els.trigger.addEventListener('click', function () {
+      if (!model.open) openPanel();
+      try { els.trigger.select(); } catch (err) { /* 忽略 */ }
+    });
+    els.trigger.addEventListener('blur', function (event) {
+      if (!model.open) return;
+      if (event.relatedTarget && els.cascader.contains(event.relatedTarget)) return;
+      window.setTimeout(function () {
+        if (!model.open) return;
+        if (els.cascader.contains(document.activeElement)) return;
+        closePanel();
+      }, 0);
+    });
+    els.arrow.addEventListener('click', function (event) {
+      event.preventDefault();
+      togglePanel();
+      if (model.open) els.trigger.focus();
+    });
+    els.control.addEventListener('click', function (event) {
+      if (event.target === els.trigger || event.target === els.arrow) return;
+      if (!model.open) openPanel();
+      try { els.trigger.focus(); } catch (err) { /* 忽略 */ }
+    });
+    els.columns.addEventListener('click', onCascaderClick);
+    els.columns.addEventListener('keydown', onCascaderKeyDown);
+    els.searchList.addEventListener('click', onSearchClick);
+    els.panel.addEventListener('mousedown', function (event) {
+      if (event.target instanceof Element && event.target.closest('button')) return;
+      event.preventDefault(); // 点面板空白处保持输入框焦点，别导致失焦误关
+    });
+
+    // 点击面板外关闭（面板内的按下不算）
+    document.addEventListener('mousedown', function (event) {
+      if (!model.open) return;
+      if (els.cascader.contains(event.target)) return;
+      closePanel();
+    });
+
+    // Esc 关闭并回到触发按钮
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && model.open) {
+        closePanel();
+        focusTrigger();
+      }
+    });
+
+    // 页面滚动时关闭；面板列内部的滚动不关
+    window.addEventListener('scroll', function (event) {
+      if (!model.open) return;
+      const target = event.target;
+      if (target instanceof Element && els.panel.contains(target)) return;
+      closePanel();
+    }, true);
+
+    window.addEventListener('resize', function () {
+      if (model.open) closePanel();
+    });
+  }
+
+  /* ================================================================
+   * 初始化
+   * ================================================================ */
+
+  function init() {
+    const app = document.getElementById('app');
+    if (!app) return;
+    try {
+      buildModel(window.__OI_STATE__);
+      buildForm(app);
+      bindEvents();
+      // 尽量自动聚焦书签名输入框
+      try { els.name.focus({ preventScroll: true }); } catch (err) { try { els.name.focus(); } catch (e2) { /* 忽略 */ } }
+    } catch (err) {
+      app.textContent = '';
+      const box = document.createElement('div');
+      box.className = 'oi-fatal';
+      box.setAttribute('role', 'alert');
+      box.textContent = ERR_FATAL;
+      app.appendChild(box);
+      console.error('[oi-bookmark] 书签表单初始化失败', err);
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+</script>
+</body>
+</html>

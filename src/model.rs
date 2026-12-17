@@ -4,13 +4,18 @@
 //! 没有该能力/文件时会回退读取旧版插件级 KV，保证老数据不丢。
 //! 树支持无限嵌套：分组和书签都可以作为父节点（`Node.children`）。
 
-use openidea_plugin::host;
+use crate::failed;
+use openidea_plugin::{Error, host};
 use serde::{Deserialize, Serialize};
 
 /// 项目内书签文件（相对项目根）。
 const STORE_FILE: &str = ".openidea/oi-bookmark.json";
 /// 旧版插件级 KV 的 key 前缀（仅用于迁移与降级回退）。
 const KEY_PREFIX: &str = "oi-bookmark:";
+
+/// 书签文件 JSON 无法解析时给用户的统一提示。
+pub(crate) const CORRUPT_STORE_MESSAGE: &str =
+    "书签文件已损坏，请先修复 .openidea/oi-bookmark.json 后再试";
 
 // 改名前的历史路径/键：只读不写，用于一次性平滑迁移，老书签不丢。
 const LEGACY_STORE_FILE: &str = ".openidea/bookmarkx.json";
@@ -41,7 +46,7 @@ pub(crate) fn read_source_text(root: &str) -> Option<String> {
 /// 节点类型：分组或书签。
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Kind {
+pub(crate) enum Kind {
     #[default]
     Group,
     Bookmark,
@@ -49,30 +54,30 @@ pub enum Kind {
 
 /// 树上的一个节点：分组没有 path/line，书签有；两者都可以有 children。
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub struct Node {
-    pub id: u64,
-    pub name: String,
+pub(crate) struct Node {
+    pub(crate) id: u64,
+    pub(crate) name: String,
     #[serde(default)]
-    pub kind: Kind,
+    pub(crate) kind: Kind,
     #[serde(default)]
-    pub desc: String,
+    pub(crate) desc: String,
     #[serde(default)]
-    pub path: String,
+    pub(crate) path: String,
     #[serde(default)]
-    pub line: u32,
+    pub(crate) line: u32,
     #[serde(default)]
-    pub anchor: String,
+    pub(crate) anchor: String,
     #[serde(default)]
-    pub children: Vec<Node>,
+    pub(crate) children: Vec<Node>,
 }
 
 impl Node {
-    pub fn is_bookmark(&self) -> bool {
+    pub(crate) fn is_bookmark(&self) -> bool {
         self.kind == Kind::Bookmark
     }
 
     /// 视图条目的唯一 key：书签 `b:<id>`、分组 `g:<id>`（与 parse_key 对称）。
-    pub fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         let prefix = if self.is_bookmark() { "b" } else { "g" };
         format!("{prefix}:{}", self.id)
     }
@@ -105,6 +110,8 @@ fn walk_tree(nodes: &[Node]) -> impl Iterator<Item = (&Node, Option<u64>)> {
 }
 
 // 复用路径缓冲区；回到同一层时恢复前缀，命中时可直接结束遍历。
+// 仅用于校验路径展示/按路径查找的测试（生产已改用唯一的节点 key）。
+#[cfg(test)]
 fn visit_paths<T>(
     nodes: &[Node],
     path: &mut String,
@@ -150,11 +157,11 @@ struct LegacyMark {
 
 /// 一个项目的全部书签树。
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub struct Store {
+pub(crate) struct Store {
     #[serde(default)]
-    pub next_id: u64,
+    pub(crate) next_id: u64,
     #[serde(default)]
-    pub nodes: Vec<Node>,
+    pub(crate) nodes: Vec<Node>,
     /// 只为读取旧版 `{"groups":[{"items":[...]}]}`；写出时省略。
     #[serde(default, rename = "groups", skip_serializing_if = "Vec::is_empty")]
     legacy_groups: Vec<LegacyGroup>,
@@ -170,7 +177,9 @@ pub struct Store {
 /// 不设过期时间——插件闲置 5 分钟会被宿主回收，内存（含本缓存）随之释放。
 struct Cache {
     root: String,
-    store: Store,
+    /// 解析成功的是正常缓存；`None` 表示原文存在但 JSON 解析失败（损坏态），
+    /// 此时不能把它当空库使用，更不能覆盖原文件。
+    store: Option<Store>,
     /// 读入时磁盘上的原文；保存前用它比对，发现被外部改过就不覆盖。
     text: String,
 }
@@ -184,7 +193,18 @@ fn cache_put(root: &str, store: &Store, text: &str) {
     CACHE.with(|c| {
         *c.borrow_mut() = Some(Cache {
             root: root.to_string(),
-            store: store.clone(),
+            store: Some(store.clone()),
+            text: text.to_string(),
+        });
+    });
+}
+
+/// 记住读到的原文无法解析：`load` 返回空库，`load_error` 报损坏，`save` 会拒绝覆盖。
+fn cache_put_corrupt(root: &str, text: &str) {
+    CACHE.with(|c| {
+        *c.borrow_mut() = Some(Cache {
+            root: root.to_string(),
+            store: None,
             text: text.to_string(),
         });
     });
@@ -197,19 +217,33 @@ pub(crate) fn invalidate() {
 
 impl Store {
     /// 读书签清单：有缓存就直接用（不读盘），否则才去读文件解析。
-    pub fn load(root: &str) -> Self {
+    pub(crate) fn load(root: &str) -> Self {
         let cached = CACHE.with(|c| {
             c.borrow()
                 .as_ref()
                 .filter(|cache| cache.root == root)
                 .map(|cache| cache.store.clone())
         });
-        cached.unwrap_or_else(|| Self::reload(root))
+        match cached {
+            // 命中损坏态时返回空库，调用方要看 load_error 才知道原因。
+            Some(Some(store)) => store,
+            Some(None) => Self::default(),
+            None => Self::reload(root),
+        }
+    }
+
+    /// 当前缓存是否记录着「文件存在但 JSON 解析失败」；有则返回给用户的提示。
+    pub(crate) fn load_error(root: &str) -> Option<&'static str> {
+        CACHE.with(|c| {
+            let cache = c.borrow();
+            let cache = cache.as_ref().filter(|cache| cache.root == root)?;
+            cache.store.is_none().then_some(CORRUPT_STORE_MESSAGE)
+        })
     }
 
     /// 保存前核对：若磁盘已被外部改过（与缓存里读入的原文不同），返回 `false`。
     /// 项目未打开或没有缓存时一律返回 `true`（无从比对，按原样写）。
-    pub fn still_fresh(root: &str) -> bool {
+    pub(crate) fn still_fresh(root: &str) -> bool {
         let baseline = CACHE.with(|c| {
             c.borrow()
                 .as_ref()
@@ -225,13 +259,19 @@ impl Store {
     }
 
     /// 强制重新读盘并刷新缓存——供「刷新按钮」和插件重新激活时调用（外部改动靠它拉齐）。
-    pub fn reload(root: &str) -> Self {
+    pub(crate) fn reload(root: &str) -> Self {
         let text = read_source_text(root);
-
-        let mut store = text
-            .clone()
-            .and_then(|text| serde_json::from_str::<Self>(&text).ok())
-            .unwrap_or_default();
+        let mut store = match &text {
+            Some(text) => match serde_json::from_str::<Self>(text) {
+                Ok(store) => store,
+                // 解析失败与「没有文件」必须区分：记住损坏原文，绝不缓存成空库。
+                Err(_) => {
+                    cache_put_corrupt(root, text);
+                    return Self::default();
+                }
+            },
+            None => Self::default(),
+        };
 
         // 旧版两级结构 → 新版树。
         let legacy = std::mem::take(&mut store.legacy_groups);
@@ -279,10 +319,15 @@ impl Store {
         store
     }
 
-    pub fn save(&self, root: &str) {
-        let Ok(text) = serde_json::to_string(self) else {
-            return;
-        };
+    pub(crate) fn save(&self, root: &str) -> Result<(), Error> {
+        // 写盘前再确认原文可解析：损坏的文件不允许被当成空库覆盖（哪怕调用方忘了 reload）。
+        let corrupt =
+            read_source_text(root).is_some_and(|text| serde_json::from_str::<Self>(&text).is_err());
+        if corrupt {
+            return Err(failed(CORRUPT_STORE_MESSAGE));
+        }
+        let text =
+            serde_json::to_string(self).map_err(|e| failed(&format!("保存书签失败：{e}")))?;
         // 优先写进项目内 .openidea/；成功后清掉两个地方，避免多份数据不一致。
         let saved = host::project_of(root).is_some_and(|p| p.write_file(STORE_FILE, &text).is_ok());
         if saved {
@@ -290,15 +335,17 @@ impl Store {
             let _ = host::storage::delete(&legacy_key(root));
         } else {
             // 没有 project.write 权限等情况下回退旧 KV，功能仍可用。
-            let _ = host::storage::set(&key(root), &text);
+            host::storage::set(&key(root), &text)
+                .map_err(|e| failed(&format!("保存书签失败：{e}")))?;
         }
         // 刚写下的就是最新的，同步进缓存作新基线；基线取「刚写完后实际能读回的原文」，
         // 这样即使这次落到了 KV（没 project.write 权限），下次核对也不会误判为被外部改过。
         let baseline = read_source_text(root).unwrap_or(text);
         cache_put(root, self, &baseline);
+        Ok(())
     }
 
-    pub fn new_id(&mut self) -> u64 {
+    pub(crate) fn new_id(&mut self) -> u64 {
         self.next_id = self.next_id.max(1) + 1;
         self.next_id - 1
     }
@@ -310,7 +357,7 @@ impl Store {
             .unwrap_or(0)
     }
 
-    pub fn nodes(&self) -> &[Node] {
+    pub(crate) fn nodes(&self) -> &[Node] {
         &self.nodes
     }
 
@@ -320,23 +367,23 @@ impl Store {
             .filter(|node| node.is_bookmark())
     }
 
-    pub fn count_bookmarks(&self) -> usize {
+    pub(crate) fn count_bookmarks(&self) -> usize {
         self.bookmarks().count()
     }
 
-    pub fn group_count(&self) -> usize {
+    pub(crate) fn group_count(&self) -> usize {
         walk_tree(&self.nodes)
             .filter(|(node, _)| !node.is_bookmark())
             .count()
     }
 
-    pub fn find_node(&self, id: u64) -> Option<&Node> {
+    pub(crate) fn find_node(&self, id: u64) -> Option<&Node> {
         walk_tree(&self.nodes)
             .find(|(node, _)| node.id == id)
             .map(|(node, _)| node)
     }
 
-    pub fn find_node_mut(&mut self, id: u64) -> Option<&mut Node> {
+    pub(crate) fn find_node_mut(&mut self, id: u64) -> Option<&mut Node> {
         // 修改时也按前序匹配，与只读查找保持一致。
         fn walk(nodes: &mut [Node], id: u64) -> Option<&mut Node> {
             nodes.iter_mut().find_map(|node| {
@@ -350,65 +397,65 @@ impl Store {
         walk(&mut self.nodes, id)
     }
 
-    pub fn find_bookmark(&self, id: u64) -> Option<&Node> {
+    pub(crate) fn find_bookmark(&self, id: u64) -> Option<&Node> {
         self.find_node(id).filter(|n| n.is_bookmark())
     }
 
     /// 所有指向该文件的书签（按树顺序）。
-    pub fn marks_for_path(&self, path: &str) -> Vec<&Node> {
+    pub(crate) fn marks_for_path(&self, path: &str) -> Vec<&Node> {
         self.bookmarks().filter(|node| node.path == path).collect()
     }
 
     /// 同一位置有多个书签时，返回树顺序中的第一个。
-    pub fn mark_at(&self, path: &str, line: u32) -> Option<&Node> {
+    pub(crate) fn mark_at(&self, path: &str, line: u32) -> Option<&Node> {
         self.bookmarks()
             .find(|node| node.path == path && node.line == line)
     }
 
-    pub fn parent_of(&self, id: u64) -> Option<u64> {
+    pub(crate) fn parent_of(&self, id: u64) -> Option<u64> {
         walk_tree(&self.nodes)
             .find(|(node, _)| node.id == id)
             .and_then(|(_, parent)| parent)
     }
 
-    /// 节点的完整路径名（`A / B`），用于下拉框显示和保存时定位父节点。
-    pub fn path_label(&self, id: u64) -> Option<String> {
+    /// 节点的完整路径名（`A / B`），只用于显示；保存父节点已改为直接用唯一 key。
+    #[cfg(test)]
+    pub(crate) fn path_label(&self, id: u64) -> Option<String> {
         visit_paths(&self.nodes, &mut String::new(), &mut |node, path| {
             (node.id == id).then(|| path.to_owned())
         })
     }
 
-    /// 标签相同时保留原下拉列表顺序，取第一个节点。
+    /// 标签相同时保留原级联选择顺序，取第一个节点。
+    #[cfg(test)]
     pub(crate) fn id_for_path(&self, path: &str) -> Option<u64> {
         visit_paths(&self.nodes, &mut String::new(), &mut |node, label| {
             (label == path).then_some(node.id)
         })
     }
 
-    /// 所有节点 (id, 路径名)，给「父节点」下拉框用。
-    pub fn node_paths(&self) -> Vec<(u64, String)> {
-        let mut out = Vec::new();
-        visit_paths(&self.nodes, &mut String::new(), &mut |node, path| {
-            out.push((node.id, path.to_owned()));
-            None::<()>
-        });
-        out
+    /// 把唯一的父节点 key 解析成节点 id；节点不存在或前缀与节点类型不符都视为无效。
+    pub(crate) fn parent_id_by_key(&self, key: &str) -> Option<u64> {
+        let (kind, id) = parse_key(key)?;
+        self.find_node(id)
+            .filter(|node| node.is_bookmark() == (kind == 'b'))
+            .map(|_| id)
     }
 
-    pub fn default_group_id(&self) -> u64 {
+    pub(crate) fn default_group_id(&self) -> u64 {
         walk_tree(&self.nodes)
             .find(|(node, _)| !node.is_bookmark())
             .map_or(1, |(node, _)| node.id)
     }
 
-    pub fn add_group(&mut self, name: &str, parent: Option<u64>) -> u64 {
+    pub(crate) fn add_group(&mut self, name: &str, parent: Option<u64>) -> u64 {
         let id = self.new_id();
         self.add_node(parent, Node::group(id, name));
         id
     }
 
     /// 把 `node` 挂到 `parent` 下；parent 不存在（含 None）时落根层。
-    pub fn add_node(&mut self, parent: Option<u64>, node: Node) {
+    pub(crate) fn add_node(&mut self, parent: Option<u64>, node: Node) {
         if let Some(parent) = parent.and_then(|id| self.find_node_mut(id)) {
             parent.children.push(node);
         } else {
@@ -419,7 +466,7 @@ impl Store {
     /// 从原位置摘除并挂到 `parent` 下；不能把节点移动到它自己或后代里。
     /// 返回 false 表示非法移动（自己/后代，或节点不存在）；目标 parent 不存在时
     /// **刻意落根层**（与 add_node 一致，测试 `moving_preserves_subtrees_and_rejects_cycles` 已固化此行为）。
-    pub fn move_node(&mut self, id: u64, parent: Option<u64>) -> bool {
+    pub(crate) fn move_node(&mut self, id: u64, parent: Option<u64>) -> bool {
         if Some(id) == parent {
             return false;
         }
@@ -438,13 +485,45 @@ impl Store {
         true
     }
 
-    pub fn remove_node(&mut self, id: u64) -> bool {
+    /// 把 `id` 节点（连同整个子树）移到 `parent` 的子列表第 `index` 位；`index`
+    /// 是「移除被拖节点之后」的位置，超出末尾按追加。
+    /// 校验：节点要存在、不能拖进自己或自己的后代、父节点（Some 时）必须存在；
+    /// 任一不满足都返回 false 且**不动树**（不像 move_node 会把失效父节点落根层）。
+    pub(crate) fn move_node_to(&mut self, id: u64, parent: Option<u64>, index: usize) -> bool {
+        let Some(node) = self.find_node(id) else {
+            return false;
+        };
+        if parent == Some(id) {
+            return false;
+        }
+        if let Some(pid) = parent {
+            if self.find_node(pid).is_none() || walk_tree(&node.children).any(|(n, _)| n.id == pid)
+            {
+                return false;
+            }
+        }
+        let Some(node) = self.take_node(id) else {
+            return false;
+        };
+        let children = match parent {
+            Some(pid) => match self.find_node_mut(pid) {
+                Some(parent) => &mut parent.children,
+                None => return false,
+            },
+            None => &mut self.nodes,
+        };
+        let at = index.min(children.len());
+        children.insert(at, node);
+        true
+    }
+
+    pub(crate) fn remove_node(&mut self, id: u64) -> bool {
         self.take_node(id).is_some()
     }
 
     /// 在同一层级内把 `id` 上移（`up = true`）或下移一格，与相邻兄弟交换顺序。
     /// 越界（已是第一个/最后一个）返回 `false`，由调用方提示用户。
-    pub fn reorder_sibling(&mut self, id: u64, up: bool) -> bool {
+    pub(crate) fn reorder_sibling(&mut self, id: u64, up: bool) -> bool {
         // 定位节点所在的兄弟列表，交换位置即可；找不到位置或已在边界返回 false。
         fn walk(nodes: &mut [Node], id: u64, up: bool) -> Option<bool> {
             if let Some(pos) = nodes.iter().position(|n| n.id == id) {
@@ -483,7 +562,7 @@ impl Store {
     }
 
     /// 按 `A / B / C` 的分组路径找到（必要时创建）分组，返回最深分组 id。
-    pub fn ensure_group_path(&mut self, path: &str) -> u64 {
+    pub(crate) fn ensure_group_path(&mut self, path: &str) -> u64 {
         let mut parent = None;
         let mut last = self.default_group_id();
         for part in path.split(" / ").map(str::trim).filter(|s| !s.is_empty()) {
@@ -510,7 +589,7 @@ impl Store {
 }
 
 /// 视图 key 形如 `g:<id>` / `b:<id>`。
-pub fn parse_key(key: &str) -> Option<(char, u64)> {
+pub(crate) fn parse_key(key: &str) -> Option<(char, u64)> {
     let (kind, id) = key.split_once(':')?;
     Some((kind.chars().next()?, id.parse().ok()?))
 }
@@ -588,15 +667,6 @@ mod tests {
         );
         assert!(store.mark_at("/proj/a.rs", 8).is_none());
         assert!(store.mark_at("/proj/A.rs", 7).is_none());
-        assert_eq!(
-            store.node_paths(),
-            [
-                (group, String::new()),
-                (parent, "父书签".to_owned()),
-                (child, "父书签 / 子书签".to_owned()),
-                (root, "根书签".to_owned())
-            ]
-        );
         assert_eq!(store.parent_of(root), None);
         // 空标签有效；后续同名根节点也不会覆盖先出现的子节点。
         let same_label = store.add_group("父书签", None);
@@ -623,6 +693,97 @@ mod tests {
         assert_eq!(store.path_label(grandchild).as_deref(), Some("子级 / 下级"));
         assert!(store.remove_node(child));
         assert!(store.find_node(grandchild).is_none());
+    }
+
+    #[test]
+    fn move_node_to_reorders_siblings_with_index_and_clamps() {
+        let mut store = Store::default();
+        let a = store.add_group("A", None);
+        let b = store.add_group("B", None);
+        let c = store.add_group("C", None);
+        let d = store.add_group("D", None);
+        let order = |s: &Store| s.nodes().iter().map(|n| n.id).collect::<Vec<_>>();
+        assert_eq!(order(&store), [a, b, c, d]);
+
+        // 同级：把 C 挪到最前（index 以「移除 C 之后」的列表计）。
+        assert!(store.move_node_to(c, None, 0));
+        assert_eq!(order(&store), [c, a, b, d]);
+        // index 超出末尾 → 追加到最后。
+        assert!(store.move_node_to(c, None, 99));
+        assert_eq!(order(&store), [a, b, d, c]);
+        // 指定位置：移除 A 后是 [b,d,c]，插到第 2 位 → [b,d,a,c]。
+        assert!(store.move_node_to(a, None, 2));
+        assert_eq!(order(&store), [b, d, a, c]);
+    }
+
+    #[test]
+    fn move_node_to_moves_subtree_into_another_group() {
+        let mut store = Store::default();
+        let a = store.add_group("A", None);
+        let b = store.add_group("B", None);
+        let a1 = store.add_group("A1", Some(a));
+        let a2 = store.add_group("A2", Some(a));
+        let a1x = store.add_group("A1x", Some(a1));
+        let b1 = store.add_group("B1", Some(b));
+
+        // 把带子树的 A1 插到 B 的第 1 位（A1x 跟着走）。
+        assert!(store.move_node_to(a1, Some(b), 1));
+        assert_eq!(store.parent_of(a1), Some(b));
+        assert_eq!(store.parent_of(a1x), Some(a1));
+        assert_eq!(store.path_label(a1x).as_deref(), Some("B / A1 / A1x"));
+        assert_eq!(
+            store
+                .find_node(a)
+                .unwrap()
+                .children
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            [a2]
+        );
+        assert_eq!(
+            store
+                .find_node(b)
+                .unwrap()
+                .children
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            [b1, a1]
+        );
+        // 跨组 index 超出末尾 → 追加。
+        assert!(store.move_node_to(a2, Some(b), 99));
+        assert_eq!(
+            store
+                .find_node(b)
+                .unwrap()
+                .children
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            [b1, a1, a2]
+        );
+    }
+
+    #[test]
+    fn move_node_to_rejects_invalid_targets_and_leaves_tree_unchanged() {
+        let mut store = Store::default();
+        let a = store.add_group("A", None);
+        let child = store.add_group("A子", Some(a));
+        let snapshot = serde_json::to_value(&store).unwrap();
+
+        assert!(!store.move_node_to(999, None, 0), "节点不存在应失败");
+        assert!(!store.move_node_to(a, Some(a), 0), "不能拖进自己");
+        assert!(!store.move_node_to(a, Some(child), 0), "不能拖进自己的后代");
+        assert!(
+            !store.move_node_to(a, Some(999), 0),
+            "父节点不存在应失败，不能静默落根层"
+        );
+        assert_eq!(
+            serde_json::to_value(&store).unwrap(),
+            snapshot,
+            "失败时树必须保持原样"
+        );
     }
 
     #[test]
@@ -683,7 +844,7 @@ mod tests {
         let mut store = Store::load("/proj");
         assert_eq!(store.default_group_id(), 4);
         assert_eq!(store.new_id(), 10);
-        store.save("/proj");
+        store.save("/proj").unwrap();
 
         // 写回项目文件后只保留新版树，旧 KV 也不会再覆盖它。
         assert!(mock.storage().is_empty());
@@ -731,7 +892,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        store.save("/proj");
+        store.save("/proj").unwrap();
 
         // 平时不读盘：缓存命中后即使磁盘原文变了，load 仍返回旧缓存（不读盘）。
         assert_eq!(Store::load("/proj").count_bookmarks(), 1);

@@ -3,12 +3,19 @@
 //! 这些方法都挂在 `BookmarkPlugin` 上，供 `lib.rs` 的命令分发与 `ui.rs` 的面板按钮调用。
 //! 数据一律读写 `model::Store`（项目内 `.openidea/oi-bookmark.json`）。
 
+use crate::bookmarkx_xml;
 use crate::editor::{cursor_line, placed_line, placements};
 use crate::model::{Kind, Node, Store, parse_key};
-use crate::oi_bookmark;
 use crate::{BookmarkPlugin, Draft, PLUGIN_NAME, ScanScope, VIEW_ID, current_paths, failed};
 use openidea_plugin::{Error, Invocation, NotificationLevel, PickItem, host};
 use std::collections::HashSet;
+
+/// 外部修改冲突时的统一提示：已重新读盘，要求用户重做。
+const EXTERNAL_CHANGE_MESSAGE: &str =
+    "书签文件已被外部修改（可能切换了分支），已重新加载，请重做刚才的操作";
+/// 编辑表单对应的书签版本已经过期时的统一提示。
+const STALE_DRAFT_MESSAGE: &str =
+    "这份书签表单已失效（书签文件被外部修改，可能切换了分支），已放弃保存，请重新打开书签再编辑";
 
 impl BookmarkPlugin {
     /// 取当前窗口的项目根。
@@ -18,18 +25,28 @@ impl BookmarkPlugin {
             .root()
     }
 
-    /// 写操作前读取书签：若磁盘已被外部改过（如切分支、别的工具改动），
-    /// 不拿内存里的旧树覆盖，改为重新读盘并提示用户重做本次操作。
-    fn fresh_store(&mut self, ctx: &Invocation, root: &str) -> Result<Store, Error> {
-        if !Store::still_fresh(root) {
-            // 外部已更新：强制重读当前磁盘内容（刷新面板与缓存），本次写操作放弃。
-            let _ = Store::reload(root);
-            self.refresh(ctx, false);
-            return Err(failed(
-                "书签文件已被外部修改（可能切换了分支），已重新加载，请重做刚才的操作",
-            ));
+    /// 写前核对：磁盘是否仍与缓存基线一致。
+    /// 不一致就强制重读（刷新面板与缓存）并提示用户重做；若重读发现文件已损坏，
+    /// 直接报损坏而不是误报「外部修改」。
+    pub(crate) fn ensure_fresh(&mut self, ctx: &Invocation, root: &str) -> Result<(), Error> {
+        if Store::still_fresh(root) {
+            return Ok(());
         }
-        Ok(Store::load(root))
+        let _ = Store::reload(root);
+        self.refresh(ctx, false);
+        Err(failed(
+            Store::load_error(root).unwrap_or(EXTERNAL_CHANGE_MESSAGE),
+        ))
+    }
+
+    /// 写操作前读取书签：磁盘与缓存基线一致才返回当前书签树。
+    fn fresh_store(&mut self, ctx: &Invocation, root: &str) -> Result<Store, Error> {
+        self.ensure_fresh(ctx, root)?;
+        let store = Store::load(root);
+        if let Some(message) = Store::load_error(root) {
+            return Err(failed(message));
+        }
+        Ok(store)
     }
 
     /// 新建书签：取当前编辑器光标所在行；`parent` 是选中的父节点。
@@ -73,14 +90,15 @@ impl BookmarkPlugin {
             text.chars().take(40).collect()
         };
 
-        // 父节点下拉框默认选中当前树上选中的节点；没选就放默认分组。
-        let parent_label = parent
-            .and_then(|id| store.path_label(id))
-            .or_else(|| store.path_label(store.default_group_id()))
-            .unwrap_or_default();
+        // 父节点级联选择默认选中当前树上选中的节点；没选就放默认分组。
+        // 直接存唯一的节点 key，避免两个同名分组在保存时被认错。
+        let parent_key = parent
+            .and_then(|id| store.find_node(id))
+            .or_else(|| store.find_node(store.default_group_id()))
+            .map(Node::key);
         self.draft = Some(Draft {
             id: None,
-            parent: parent_label,
+            parent_key,
             name: default_name,
             desc: String::new(),
             path,
@@ -102,6 +120,10 @@ impl BookmarkPlugin {
 
     /// 保存表单：`id` 为空时新增，否则更新（含移动父节点）。
     pub(crate) fn save_draft(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
+        // 没有草稿就什么都不用做，不该先去读盘（否则可能冒出与本操作无关的错误）。
+        if self.draft.is_none() {
+            return Ok(None);
+        }
         // 名称无效时保留表单，以便直接修改后重试。
         if self
             .draft
@@ -112,70 +134,18 @@ impl BookmarkPlugin {
         }
         let root = Self::root(ctx)?;
         // 编辑已有书签：先核对「这张表单还属不属于当初那个书签版本」。
-        // 若中途切了分支 / 文件被外部改写，同 id 可能已是另一个书签，
-        // 此时绝不能把旧表单内容静默写上去，要作废表单并提示重新打开。
-        if let Some(draft) = self.draft.as_ref() {
-            if let Some(id) = draft.id {
-                let stale = match &draft.base_text {
-                    // 有基线：当前磁盘原文与打开时不同 → 文件被外部改过（含切分支）。
-                    Some(base) => {
-                        crate::model::read_source_text(&root).as_deref() != Some(base.as_str())
-                    }
-                    // 没有基线（打开时读不到盘）：无从比对，只能靠下面的身份核对。
-                    None => false,
-                };
-                // 再核对身份：同 id 的书签现在是否仍指向当初那个文件；指向变了说明换了书签。
-                let identity_changed = Store::load(&root)
-                    .find_bookmark(id)
-                    .map(|node| node.path != draft.base_path)
-                    .unwrap_or(false);
-                if stale || identity_changed {
-                    self.draft = None;
-                    self.refresh(ctx, false);
-                    return Err(failed(
-                        "这份书签表单已失效（书签文件被外部修改，可能切换了分支），已放弃保存，请重新打开书签再编辑",
-                    ));
-                }
-            }
+        if self.draft_is_stale(&root) {
+            self.draft = None;
+            self.refresh(ctx, false);
+            return Err(failed(STALE_DRAFT_MESSAGE));
         }
         // 先核对磁盘、确认没被外部改过，再取走草稿；否则冲突时会把填好的表单弄丢。
         let mut store = self.fresh_store(ctx, &root)?;
         let Some(draft) = self.draft.take() else {
             return Ok(None);
         };
-        let name = draft.name.trim().to_owned();
-        let desc = draft.desc.trim().to_owned();
-        // 下拉框存的是路径名；找不到就当根目录。
-        let parent = store.id_for_path(&draft.parent);
-        match draft.id {
-            Some(id) => {
-                let node = store
-                    .find_node_mut(id)
-                    .ok_or_else(|| failed("书签不存在"))?;
-                node.name = name;
-                node.desc = desc;
-                if store.parent_of(id) != parent {
-                    store.move_node(id, parent);
-                }
-            }
-            None => {
-                let id = store.new_id();
-                store.add_node(
-                    parent,
-                    Node {
-                        id,
-                        name,
-                        kind: Kind::Bookmark,
-                        desc,
-                        path: draft.path,
-                        line: draft.line,
-                        anchor: draft.anchor,
-                        children: Vec::new(),
-                    },
-                );
-            }
-        }
-        store.save(&root);
+        apply_draft(&mut store, &draft)?;
+        store.save(&root)?;
         self.refresh(ctx, false);
         self.refresh_editor_markers(ctx);
         host::notify(
@@ -188,6 +158,26 @@ impl BookmarkPlugin {
             },
         );
         Ok(None)
+    }
+
+    /// 编辑草稿是否已过期：磁盘原文变了，或同 id 的书签已不再指向当初那个文件。
+    /// 若中途切了分支 / 文件被外部改写，同 id 可能已是另一个书签，
+    /// 此时绝不能把旧表单内容静默写上去，要作废表单并提示重新打开。
+    fn draft_is_stale(&self, root: &str) -> bool {
+        let Some(draft) = self.draft.as_ref() else {
+            return false;
+        };
+        let Some(id) = draft.id else {
+            return false;
+        };
+        let text_changed = draft
+            .base_text
+            .as_deref()
+            .is_some_and(|base| crate::model::read_source_text(root).as_deref() != Some(base));
+        let identity_changed = Store::load(root)
+            .find_bookmark(id)
+            .is_some_and(|node| node.path != draft.base_path);
+        text_changed || identity_changed
     }
 
     /// 取消表单，恢复书签树。
@@ -212,7 +202,7 @@ impl BookmarkPlugin {
         }
         let mut store = self.fresh_store(ctx, &root)?;
         store.add_group(&name, parent);
-        store.save(&root);
+        store.save(&root)?;
         self.refresh(ctx, false);
         Ok(None)
     }
@@ -226,18 +216,25 @@ impl BookmarkPlugin {
         let root = Self::root(ctx)?;
         let (_, id) = parse_key(key).ok_or_else(|| failed("无效的条目"))?;
         let mut store = self.fresh_store(ctx, &root)?;
-        let node = store
-            .find_node_mut(id)
-            .ok_or_else(|| failed("条目不存在"))?;
-        let Some(name) = host::input("新名称", Some(&node.name))? else {
+        let current = store
+            .find_node(id)
+            .ok_or_else(|| failed("条目不存在"))?
+            .name
+            .clone();
+        let Some(name) = host::input("新名称", Some(&current))? else {
             return Ok(None);
         };
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err(failed("名称不能为空"));
         }
-        node.name = name;
-        store.save(&root);
+        // 输入框开着的时候磁盘也可能被外部改写：写盘前再核对一次，不一致就放弃本次修改。
+        self.ensure_fresh(ctx, &root)?;
+        store
+            .find_node_mut(id)
+            .ok_or_else(|| failed("条目不存在"))?
+            .name = name;
+        store.save(&root)?;
         self.refresh(ctx, false);
         self.refresh_editor_markers(ctx);
         Ok(None)
@@ -261,7 +258,31 @@ impl BookmarkPlugin {
                 "已经在最后面，无法下移"
             }));
         }
-        store.save(&root);
+        store.save(&root)?;
+        self.refresh(ctx, false);
+        Ok(None)
+    }
+
+    /// 拖拽落点：把 `key` 移到 `parent`（None=根层）的子列表第 `index` 位。
+    /// `index` 是「移除被拖节点之后」的位置（前端已按此计算）。
+    pub(crate) fn move_item_to(
+        &mut self,
+        ctx: &Invocation,
+        key: &str,
+        parent: Option<&str>,
+        index: usize,
+    ) -> Result<Option<String>, Error> {
+        let root = Self::root(ctx)?;
+        let (_, id) = parse_key(key).ok_or_else(|| failed("无效的条目"))?;
+        let parent_id = match parent {
+            Some(p) => Some(parse_key(p).ok_or_else(|| failed("无效的父节点"))?.1),
+            None => None,
+        };
+        let mut store = self.fresh_store(ctx, &root)?;
+        if !store.move_node_to(id, parent_id, index) {
+            return Err(failed("无法移动到该位置"));
+        }
+        store.save(&root)?;
         self.refresh(ctx, false);
         Ok(None)
     }
@@ -281,10 +302,12 @@ impl BookmarkPlugin {
         if !host::confirm("删除", "确定删除所选项目及其子项吗？")? {
             return Ok(None);
         }
+        // 确认框开着的时候磁盘也可能被外部改写：写盘前再核对一次，不一致就放弃本次修改。
+        self.ensure_fresh(ctx, &root)?;
         if !store.remove_node(id) {
             return Err(failed("条目不存在"));
         }
-        store.save(&root);
+        store.save(&root)?;
         self.refresh(ctx, false);
         self.refresh_editor_markers(ctx);
         Ok(None)
@@ -336,7 +359,7 @@ impl BookmarkPlugin {
         })
         .ok_or_else(|| failed("没找到 .idea 或 .openidea 下的 SuperBookmarkState.xml"))?;
 
-        let marks = oi_bookmark::parse(&xml);
+        let marks = bookmarkx_xml::parse(&xml);
         if marks.is_empty() {
             return Err(failed("该文件里没有可导入的书签"));
         }
@@ -380,7 +403,7 @@ impl BookmarkPlugin {
             imported += 1;
         }
         let skipped = count - imported;
-        store.save(&root);
+        store.save(&root)?;
         self.refresh(ctx, false);
         host::notify(
             NotificationLevel::Info,
@@ -479,6 +502,46 @@ impl BookmarkPlugin {
         self.apply_decorations(ctx);
     }
 }
+/// 把草稿写进树：已有书签改名称/描述并可能换父节点；新书签按 `parent_key` 落位。
+fn apply_draft(store: &mut Store, draft: &Draft) -> Result<(), Error> {
+    let name = draft.name.trim().to_owned();
+    let desc = draft.desc.trim().to_owned();
+    // 父节点直接解析唯一 key（不是路径名）；无效或缺失时按根目录处理。
+    let parent = draft
+        .parent_key
+        .as_deref()
+        .and_then(|key| store.parent_id_by_key(key));
+    match draft.id {
+        Some(id) => {
+            let node = store
+                .find_node_mut(id)
+                .ok_or_else(|| failed("书签不存在"))?;
+            node.name = name;
+            node.desc = desc;
+            if store.parent_of(id) != parent {
+                store.move_node(id, parent);
+            }
+        }
+        None => {
+            let id = store.new_id();
+            store.add_node(
+                parent,
+                Node {
+                    id,
+                    name,
+                    kind: Kind::Bookmark,
+                    desc,
+                    path: draft.path.clone(),
+                    line: draft.line,
+                    anchor: draft.anchor.clone(),
+                    children: Vec::new(),
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
 /// 把 `$PROJECT_DIR$/rel` 形式的路径转成绝对路径；不是该形式就原样返回。
 fn absolute_path(root: &str, file: &str) -> String {
     let root = root.trim_end_matches('/');

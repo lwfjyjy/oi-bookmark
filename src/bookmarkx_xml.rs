@@ -7,12 +7,12 @@
 use std::borrow::Cow;
 
 /// 解析出的一条书签；`file` 仍是 `$PROJECT_DIR$/...` 形式，交给调用方转绝对路径。
-pub struct ParsedMark {
-    pub group: String,
-    pub name: String,
-    pub desc: String,
-    pub line: u32,
-    pub file: String,
+pub(crate) struct ParsedMark {
+    pub(crate) group: String,
+    pub(crate) name: String,
+    pub(crate) desc: String,
+    pub(crate) line: u32,
+    pub(crate) file: String,
 }
 
 #[derive(Default)]
@@ -40,7 +40,7 @@ impl<'xml> Node<'xml> {
 }
 
 /// 把 XML 文本解析成「分组名 + 书签」的扁平列表。
-pub fn parse(xml: &str) -> Vec<ParsedMark> {
+pub(crate) fn parse(xml: &str) -> Vec<ParsedMark> {
     // 栈底是伪根节点，每个 BookmarkPO 闭合时挂到父节点。
     let mut stack = vec![Node::default()];
     for line in xml.lines().map(str::trim) {

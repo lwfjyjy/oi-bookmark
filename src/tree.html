@@ -1,0 +1,1105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>书签</title>
+<style>
+  /* ---- 基础布局：整页透明，书签树自身是全高滚动容器 ---- */
+  html, body { height: 100%; margin: 0; padding: 0; }
+  body {
+    background: transparent;
+    color: var(--openidea-fg);
+    font-family: var(--openidea-font-ui, sans-serif);
+    font-size: var(--openidea-font-size, 13px);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  #tree {
+    height: 100%;
+    box-sizing: border-box;
+    padding: 4px 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    background: transparent;
+    outline: none;
+  }
+  #tree::-webkit-scrollbar { width: 10px; height: 10px; }
+  #tree::-webkit-scrollbar-track { background: transparent; }
+  #tree::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--openidea-fg-muted) 35%, transparent);
+    background-clip: padding-box;
+  }
+  #tree::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--openidea-fg-muted) 55%, transparent);
+    background-clip: padding-box;
+  }
+  /* 键盘聚焦时让整棵树有一圈可见焦点：没有选中项时也能看出焦点在树上 */
+  #tree:focus-visible { outline: 1px solid var(--openidea-focus-ring); outline-offset: -1px; }
+
+  /* ---- 树行 ---- */
+  .oi-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    height: 26px;
+    padding: 0 8px 0 calc(var(--depth, 0) * 14px + 6px);
+    color: var(--openidea-fg);
+    font-size: inherit;
+    line-height: 1;
+    white-space: nowrap;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: default;
+  }
+  .oi-row[hidden] { display: none; }
+  .oi-row:hover { background: var(--openidea-bg-hover); }
+  .oi-row.is-selected, .oi-row.is-selected:hover { background: var(--openidea-bg-selected); }
+  #tree:focus-visible .oi-row.is-selected { box-shadow: inset 0 0 0 1px var(--openidea-focus-ring); }
+  .oi-row.is-dragging { opacity: 0.45; }
+
+  /* 展开箭头（内联 SVG 随展开状态旋转） */
+  .oi-twisty {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--openidea-fg-muted);
+    cursor: pointer;
+  }
+  .oi-twisty:hover { color: var(--openidea-fg-strong); }
+  .oi-twisty--leaf { cursor: default; }
+  .oi-twisty svg { display: block; transition: transform 120ms ease; }
+  .oi-row.is-expanded > .oi-twisty svg { transform: rotate(90deg); }
+
+  .oi-icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+  }
+  .oi-icon--group { color: var(--openidea-info); }
+  .oi-icon--bookmark { color: var(--openidea-accent); }
+
+  .oi-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .oi-stale {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    color: var(--openidea-warning);
+    font-size: 0.85em;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .oi-stale svg { display: block; }
+
+  .oi-placeholder {
+    padding: 24px 16px;
+    color: var(--openidea-fg-muted);
+    font-size: 0.95em;
+    line-height: 1.6;
+    text-align: center;
+    user-select: none;
+  }
+  .oi-placeholder--error { color: var(--openidea-warning); }
+
+  /* ---- 自定义右键菜单 ---- */
+  .oi-menu {
+    position: fixed;
+    z-index: 1000;
+    min-width: 140px;
+    max-width: min(260px, calc(100vw - 8px));
+    box-sizing: border-box;
+    padding: 4px;
+    background: var(--openidea-bg-elevated);
+    color: var(--openidea-fg);
+    border: 1px solid var(--openidea-border);
+    border-radius: 6px;
+    box-shadow: 0 6px 20px color-mix(in srgb, var(--openidea-fg-strong) 18%, transparent);
+    font-family: inherit;
+    font-size: inherit;
+  }
+  .oi-menu[hidden] { display: none !important; }
+  .oi-menu-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    margin: 0;
+    padding: 5px 10px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    white-space: nowrap;
+    cursor: default;
+  }
+  .oi-menu-item:not(:disabled):hover,
+  .oi-menu-item:not(:disabled):focus-visible { background: var(--openidea-bg-hover); outline: none; }
+  .oi-menu-item:focus-visible { box-shadow: inset 0 0 0 1px var(--openidea-focus-ring); }
+  .oi-menu-item--danger:not(:disabled) { color: var(--openidea-danger); }
+  .oi-menu-item:disabled { color: var(--openidea-fg-muted); opacity: 0.55; pointer-events: none; }
+  .oi-menu-sep { height: 1px; margin: 4px 2px; background: var(--openidea-border); }
+
+  /* ---- 拖拽：影子、落点指示 ---- */
+  .oi-drag-ghost {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 2000;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: calc(100vw - 16px);
+    box-sizing: border-box;
+    padding: 3px 8px;
+    background: var(--openidea-bg-elevated);
+    color: var(--openidea-fg);
+    border: 1px solid var(--openidea-border);
+    border-radius: 4px;
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--openidea-fg-strong) 20%, transparent);
+    font-family: inherit;
+    font-size: inherit;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    pointer-events: none;
+    opacity: 0.96;
+  }
+  .oi-drag-ghost .oi-name { flex: 0 1 auto; }
+
+  .oi-row.oi-drop-before::before,
+  .oi-row.oi-drop-after::after {
+    content: "";
+    position: absolute;
+    left: calc(var(--depth, 0) * 14px + 6px);
+    right: 6px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--openidea-accent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--openidea-accent) 25%, transparent);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .oi-row.oi-drop-before::before { top: -1px; }
+  .oi-row.oi-drop-after::after { bottom: -1px; }
+
+  .oi-row.oi-drop-inside {
+    background: color-mix(in srgb, var(--openidea-accent) 16%, transparent);
+    box-shadow: inset 0 0 0 1px var(--openidea-accent);
+  }
+  .oi-row.oi-drop-inside::after {
+    content: "放入分组";
+    position: absolute;
+    top: 50%;
+    right: 8px;
+    transform: translateY(-50%);
+    padding: 2px 6px;
+    border-radius: 3px;
+    background: var(--openidea-accent);
+    color: var(--openidea-fg-on-accent);
+    font-size: 0.8em;
+    line-height: 1.2;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  body.oi-dragging, body.oi-dragging * {
+    cursor: grabbing !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+  }
+</style>
+</head>
+<body>
+<div id="tree" class="oi-tree" role="tree" tabindex="0" aria-label="书签树"><div class="oi-placeholder">加载中…</div></div>
+<div id="menu" class="oi-menu" role="menu" hidden></div>
+<script>
+window.__OI_STATE__ = /*__OI_STATE__*/null;
+
+(function () {
+  'use strict';
+
+  /* ================================================================
+   * 与宿主的通信
+   * ================================================================ */
+
+  // 真实环境一定有 window.openidea；本地静态测试时允许缺省。
+  const api = window.openidea && typeof window.openidea.postMessage === 'function'
+    ? window.openidea
+    : { postMessage() {} };
+
+  function post(message) {
+    try {
+      api.postMessage(JSON.stringify(message));
+    } catch (err) {
+      console.error('[oi-bookmark] 向宿主发送消息失败', err);
+    }
+  }
+
+  const tree = document.getElementById('tree');
+  const menu = document.getElementById('menu');
+
+  /* ================================================================
+   * 内联 SVG 图标（全部 currentColor 着色，不写死颜色）
+   * ================================================================ */
+
+  const ICONS = {
+    chevron: '<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    folder: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.9 4.4c0-.6.5-1.1 1.1-1.1h2.6c.4 0 .8.2 1 .5l1 1.1h5.4c.6 0 1.1.5 1.1 1.1v5.4c0 .6-.5 1.1-1.1 1.1H3c-.6 0-1.1-.5-1.1-1.1V4.4Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
+    bookmark: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 2.8h8v10.4L8 10.9l-4 2.3V2.8Z" fill="currentColor"/></svg>',
+    warning: '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8L8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M8 6.4v3.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="11.3" r=".7" fill="currentColor"/></svg>'
+  };
+
+  /* ================================================================
+   * 数据模型
+   *   model.order     —— 按显示顺序（前序）的全部节点
+   *   model.byKey     —— key → 节点
+   *   model.children  —— 父 key（根层为 null）→ 有序子节点数组
+   *   model.rows      —— key → 行 DOM（全部节点都渲染，隐藏靠 hidden 属性）
+   * ================================================================ */
+
+  const model = {
+    order: [],
+    byKey: new Map(),
+    children: new Map(),
+    rows: new Map(),
+    selectedKey: null
+  };
+
+  function buildModel(state) {
+    model.order = [];
+    model.byKey = new Map();
+    model.children = new Map();
+    model.rows = new Map();
+    model.selectedKey = typeof state.selected === 'string' ? state.selected : null;
+
+    const rawNodes = Array.isArray(state.nodes) ? state.nodes : [];
+    for (const raw of rawNodes) {
+      if (!raw || typeof raw.key !== 'string' || raw.key === '' || model.byKey.has(raw.key)) continue;
+      const node = {
+        key: raw.key,
+        parent: typeof raw.parent === 'string' ? raw.parent : null,
+        name: typeof raw.name === 'string' ? raw.name : '',
+        kind: raw.kind === 'group' ? 'group' : 'bookmark',
+        depth: Number.isFinite(raw.depth) ? raw.depth : 0,
+        hasChildren: !!raw.hasChildren,
+        expanded: !!raw.expanded,
+        stale: !!raw.stale
+      };
+      model.order.push(node);
+      model.byKey.set(node.key, node);
+    }
+
+    // 父指针兜底：父不存在或指向自己 → 当作根节点；
+    // 祖先链成环时把环上第一个遇到的节点断开为根，避免遍历死循环（与 form.html 的 buildModel 一致）。
+    for (const node of model.order) {
+      if (node.parent !== null && (!model.byKey.has(node.parent) || node.parent === node.key)) {
+        node.parent = null;
+      }
+    }
+    for (const node of model.order) {
+      if (node.parent === null) continue;
+      const seen = new Set([node.key]);
+      let cur = node.parent;
+      while (cur !== null) {
+        if (seen.has(cur)) { node.parent = null; break; }
+        seen.add(cur);
+        const parent = model.byKey.get(cur);
+        cur = parent ? parent.parent : null;
+      }
+    }
+
+    // 建立父子索引（保持前序里出现的先后顺序）。
+    for (const node of model.order) {
+      if (!model.children.has(node.parent)) model.children.set(node.parent, []);
+      model.children.get(node.parent).push(node);
+    }
+
+    if (model.selectedKey !== null && !model.byKey.has(model.selectedKey)) model.selectedKey = null;
+  }
+
+  function hasChildren(node) {
+    return !!(node.hasChildren || (model.children.get(node.key) || []).length > 0);
+  }
+
+  // 节点是否可见：从它往上每一级父节点都必须展开（根层永远可见）。
+  function isNodeVisible(node) {
+    const seen = new Set();
+    let parentKey = node.parent;
+    while (parentKey !== null && !seen.has(parentKey)) {
+      seen.add(parentKey);
+      const parent = model.byKey.get(parentKey);
+      if (!parent || !parent.expanded) return false;
+      parentKey = parent.parent;
+    }
+    return true;
+  }
+
+  function visibleNodes() {
+    return model.order.filter(isNodeVisible);
+  }
+
+  /* ================================================================
+   * 渲染：树行、显示/隐藏、选中态
+   * ================================================================ */
+
+  // key 可能含冒号等字符：转义后作为 DOM id，既合法又不会撞车。
+  function rowIdFor(key) {
+    return 'oi-row-' + encodeURIComponent(key);
+  }
+
+  function createRow(node) {
+    const row = document.createElement('div');
+    row.className = 'oi-row';
+    row.id = rowIdFor(node.key);
+    row.dataset.key = node.key;
+    row.setAttribute('role', 'treeitem');
+    row.setAttribute('aria-level', String(node.depth + 1));
+    row.setAttribute('aria-selected', 'false');
+    row.style.setProperty('--depth', String(Math.max(0, node.depth)));
+
+    const kids = hasChildren(node);
+    const twisty = document.createElement(kids ? 'button' : 'span');
+    twisty.className = 'oi-twisty' + (kids ? '' : ' oi-twisty--leaf');
+    if (kids) {
+      twisty.type = 'button';
+      twisty.tabIndex = -1;
+      twisty.setAttribute('aria-label', '展开或收起');
+      twisty.innerHTML = ICONS.chevron;
+    } else {
+      twisty.setAttribute('aria-hidden', 'true');
+    }
+    row.appendChild(twisty);
+
+    const icon = document.createElement('span');
+    icon.className = 'oi-icon ' + (node.kind === 'group' ? 'oi-icon--group' : 'oi-icon--bookmark');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = node.kind === 'group' ? ICONS.folder : ICONS.bookmark;
+    row.appendChild(icon);
+
+    const name = document.createElement('span');
+    name.className = 'oi-name';
+    name.textContent = node.name || '（未命名）';
+    name.title = node.name;
+    row.appendChild(name);
+
+    if (node.stale) {
+      const stale = document.createElement('span');
+      stale.className = 'oi-stale';
+      stale.title = '⚠ 失效（当前分支无此行）';
+      stale.innerHTML = ICONS.warning + '<span>失效</span>';
+      row.appendChild(stale);
+    }
+    return row;
+  }
+
+  function renderTree() {
+    tree.textContent = '';
+    model.rows.clear();
+
+    if (model.order.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'oi-placeholder';
+      empty.textContent = '还没有书签';
+      tree.appendChild(empty);
+      tree.removeAttribute('aria-activedescendant');
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    for (const node of model.order) {
+      const row = createRow(node);
+      model.rows.set(node.key, row);
+      fragment.appendChild(row);
+    }
+    tree.appendChild(fragment);
+    applySelection();
+    refreshVisibility();
+  }
+
+  // 只切换 hidden / 展开态，不重建 DOM —— 展开收起和拖拽自动展开都不会打断拖拽中的行引用。
+  function refreshVisibility() {
+    for (const node of model.order) {
+      const row = model.rows.get(node.key);
+      if (!row) continue;
+      row.hidden = !isNodeVisible(node);
+      row.classList.toggle('is-expanded', !!node.expanded);
+      if (hasChildren(node)) row.setAttribute('aria-expanded', node.expanded ? 'true' : 'false');
+      else row.removeAttribute('aria-expanded');
+    }
+    syncActiveDescendant();
+  }
+
+  // 读屏靠 aria-activedescendant 获知当前项（焦点始终留在 #tree 上）；选中项被折叠隐藏时不留下悬空引用。
+  function syncActiveDescendant() {
+    const row = model.selectedKey === null ? null : model.rows.get(model.selectedKey);
+    if (row && !row.hidden) tree.setAttribute('aria-activedescendant', row.id);
+    else tree.removeAttribute('aria-activedescendant');
+  }
+
+  function applySelection() {
+    for (const [key, row] of model.rows) {
+      const selected = key === model.selectedKey;
+      row.classList.toggle('is-selected', selected);
+      row.setAttribute('aria-selected', selected ? 'true' : 'false');
+    }
+    syncActiveDescendant();
+  }
+
+  // notify=true 时同时给宿主发 select（click 时即使已是选中行也发）。
+  function selectNode(key, options) {
+    const opt = options || {};
+    if (!model.byKey.has(key)) return false;
+    if (!opt.evenIfSame && model.selectedKey === key) return false;
+    model.selectedKey = key;
+    applySelection();
+    if (opt.notify) post({ type: 'select', key });
+    return true;
+  }
+
+  // 本地立即改展开态并刷新显示，再通知宿主（不等 Rust 刷新）。
+  function setExpanded(node, expanded) {
+    if (!node || !hasChildren(node) || node.expanded === expanded) return;
+    node.expanded = expanded;
+    refreshVisibility();
+    post({ type: expanded ? 'expand' : 'collapse', key: node.key });
+  }
+
+  /* ================================================================
+   * 滚动：加载时恢复，变化时约 100ms 节流上报
+   * ================================================================ */
+
+  let lastScrollTop = null;
+  let scrollTimer = 0;
+
+  function restoreScroll(top) {
+    const value = typeof top === 'number' && isFinite(top) ? top : 0;
+    tree.scrollTop = Math.max(0, value);
+    lastScrollTop = Math.round(tree.scrollTop);
+  }
+
+  function onTreeScroll() {
+    closeMenu();
+    if (scrollTimer) return;
+    scrollTimer = setTimeout(function () {
+      scrollTimer = 0;
+      const top = Math.round(tree.scrollTop);
+      if (lastScrollTop === null) lastScrollTop = top;
+      if (top === lastScrollTop) return;
+      lastScrollTop = top;
+      post({ type: 'scroll', top: top });
+    }, 100);
+  }
+
+  /* ================================================================
+   * 右键菜单（自定义 HTML，不用 IDE 原生菜单）
+   * ================================================================ */
+
+  const MENU_DEFS = {
+    group: [
+      { action: 'add-bookmark', label: '新增书签' },
+      { action: 'rename', label: '重命名' },
+      { sep: true },
+      { action: 'delete', label: '删除', danger: true }
+    ],
+    bookmark: [
+      { action: 'jump', label: '跳转' },
+      { action: 'edit', label: '编辑' },
+      { action: 'rename', label: '重命名' },
+      { sep: true },
+      { action: 'delete', label: '删除', danger: true }
+    ]
+  };
+
+  function buildMenuItem(def) {
+    if (def.sep) {
+      const sep = document.createElement('div');
+      sep.className = 'oi-menu-sep';
+      sep.setAttribute('role', 'separator');
+      return sep;
+    }
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'oi-menu-item' + (def.danger ? ' oi-menu-item--danger' : '');
+    button.setAttribute('role', 'menuitem');
+    button.dataset.action = def.action;
+    button.textContent = def.label;
+    return button;
+  }
+
+  function openMenu(key, x, y) {
+    const node = model.byKey.get(key);
+    if (!node) return;
+    const defs = MENU_DEFS[node.kind] || MENU_DEFS.bookmark;
+
+    menu.textContent = '';
+    const fragment = document.createDocumentFragment();
+    for (const def of defs) fragment.appendChild(buildMenuItem(def));
+    menu.appendChild(fragment);
+    menu.dataset.key = key;
+    menu.hidden = false;
+
+    // 先放到左上角量尺寸，再按视口边界翻转 / 夹住，保证不超出视口。
+    menu.style.left = '0px';
+    menu.style.top = '0px';
+    const rect = menu.getBoundingClientRect();
+    const margin = 4;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let left = x;
+    let top = y;
+    if (left + rect.width > vw - margin) left = x - rect.width;
+    if (top + rect.height > vh - margin) top = y - rect.height;
+    left = Math.max(margin, Math.min(left, vw - rect.width - margin));
+    top = Math.max(margin, Math.min(top, vh - rect.height - margin));
+    menu.style.left = Math.round(left) + 'px';
+    menu.style.top = Math.round(top) + 'px';
+  }
+
+  function closeMenu() {
+    if (menu.hidden) return;
+    const hadFocus = menu.contains(document.activeElement); // 关闭前记下焦点是否在菜单里
+    menu.hidden = true;
+    menu.textContent = '';
+    menu.dataset.key = '';
+    if (hadFocus) focusTree(); // 焦点还给树，别掉到 body
+  }
+
+  // 键盘打开的菜单（Shift+F10 / ContextMenu 键）：贴着当前选中行弹出，并把焦点放到首个菜单项。
+  function openSelectedMenu() {
+    const node = model.byKey.get(model.selectedKey);
+    if (!node) return;
+    const row = model.rows.get(node.key);
+    const rect = row ? row.getBoundingClientRect() : null;
+    openMenu(node.key, rect ? rect.left + 12 : 4, rect ? rect.bottom : 4);
+    const first = menu.querySelector('button[data-action]:not(:disabled)');
+    if (first) first.focus();
+  }
+
+  // 菜单内键盘导航：↑↓ 循环移动，Home / End 到首尾；Enter 由按钮原生 click 走 onMenuClick。
+  function onMenuKeyDown(e) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+    const items = menu.querySelectorAll('button[data-action]:not(:disabled)');
+    if (!items.length) return;
+    e.preventDefault();
+    let index = Array.prototype.indexOf.call(items, document.activeElement);
+    if (e.key === 'Home') index = 0;
+    else if (e.key === 'End') index = items.length - 1;
+    else if (index < 0) index = e.key === 'ArrowDown' ? 0 : items.length - 1;
+    else index = (index + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items[index].focus();
+  }
+
+  function onMenuClick(e) {
+    const target = e.target instanceof Element ? e.target : null;
+    const button = target ? target.closest('button[data-action]') : null;
+    if (!button || button.disabled) return;
+    const key = menu.dataset.key;
+    const action = button.dataset.action;
+    closeMenu(); // 先关菜单再发消息
+    if (key && action) post({ type: 'context', key: key, action: action });
+  }
+
+  function onDocumentPointerDown(e) {
+    if (!menu.hidden && e.target instanceof Node && !menu.contains(e.target)) closeMenu();
+  }
+
+  function onDocumentContextMenu(e) {
+    const target = e.target instanceof Element ? e.target : null;
+    if (target && menu.contains(target)) { e.preventDefault(); return; }
+    e.preventDefault(); // 统一屏蔽 WebView 原生菜单
+    const row = target ? target.closest('.oi-row') : null;
+    if (!row) {
+      // Shift+F10 / ContextMenu 键触发时 target 是聚焦的 #tree 本身：用当前选中项打开菜单。
+      // keydown 已经打开时这里不重复重建（否则刚聚焦的菜单项会被冲掉）。
+      if (target === tree && model.selectedKey !== null) {
+        if (menu.hidden) openSelectedMenu();
+        return;
+      }
+      closeMenu();
+      return;
+    }
+    const key = row.dataset.key;
+    if (!model.byKey.has(key)) { closeMenu(); return; }
+    selectNode(key, { notify: true }); // 右键某行先选中它（变了才发 select）
+    openMenu(key, e.clientX, e.clientY);
+  }
+
+  /* ================================================================
+   * 拖拽（Pointer Events，不用 HTML5 dragstart/drop）
+   *   状态机：pointerdown 记下候选 → 移动超过 4px 才真正进入拖拽
+   *           → pointermove 用 elementFromPoint 找落点行 → pointerup 发 move / 丢弃
+   * ================================================================ */
+
+  const drag = {
+    key: null,        // 被拖节点 key（null = 当前没有按下/拖拽）
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    active: false,    // 是否已超过阈值进入拖拽
+    ghost: null,
+    indicator: null,  // 当前带落点指示 class 的行
+    drop: null,       // { targetKey, zone, parent, index }
+    autoTimer: 0,
+    autoKey: null
+  };
+
+  let suppressClick = false;
+  let suppressClickTimer = 0;
+
+  // 拖拽结束后紧跟的 click 不能触发选中（浏览器在 pointerup 后还会补一个 click）。
+  function armClickSuppression() {
+    suppressClick = true;
+    if (suppressClickTimer) clearTimeout(suppressClickTimer);
+    suppressClickTimer = setTimeout(function () {
+      suppressClick = false;
+      suppressClickTimer = 0;
+    }, 150);
+  }
+
+  /* ---- 落点计算：纯逻辑，便于单测 ----
+   * 语义（契约）：先移除被拖节点，再插入到目标父列表的 0 基位置 index。
+   *   before/after → 以目标所在父列表（去掉被拖节点后）里目标的位置取 index
+   *   inside       → parent = 目标分组，index = 其（去掉被拖节点后的）子节点数（追加到末尾）
+   * 非法落点返回 null：拖自己 / 拖进自己的后代 / 非分组行 inside。
+   */
+  function siblingsExcluding(m, parentKey, excludeKey) {
+    const list = m.children.get(parentKey) || [];
+    return list.filter(function (node) { return node.key !== excludeKey; });
+  }
+
+  function isDescendant(m, key, ancestorKey) {
+    const seen = new Set();
+    let node = m.byKey.get(key);
+    let parentKey = node ? node.parent : null;
+    while (parentKey !== null && !seen.has(parentKey)) {
+      if (parentKey === ancestorKey) return true;
+      seen.add(parentKey);
+      const parent = m.byKey.get(parentKey);
+      if (!parent) break;
+      parentKey = parent.parent;
+    }
+    return false;
+  }
+
+  function computeDrop(m, dragKey, targetKey, zone) {
+    const dragged = m.byKey.get(dragKey);
+    const target = m.byKey.get(targetKey);
+    if (!dragged || !target || dragKey === targetKey) return null;
+    if (isDescendant(m, targetKey, dragKey)) return null; // 不能拖进自己的子树
+
+    if (zone === 'inside') {
+      if (target.kind !== 'group') return null; // 只有分组可以拖入内部
+      return { parent: targetKey, index: siblingsExcluding(m, targetKey, dragKey).length };
+    }
+    if (zone !== 'before' && zone !== 'after') return null;
+
+    const siblings = siblingsExcluding(m, target.parent, dragKey);
+    const pos = siblings.findIndex(function (node) { return node.key === targetKey; });
+    if (pos < 0) return null;
+    return { parent: target.parent, index: zone === 'before' ? pos : pos + 1 };
+  }
+
+  /* ---- 落点指示与自动展开 ---- */
+
+  function clearDropIndicator() {
+    if (drag.indicator) {
+      drag.indicator.classList.remove('oi-drop-before', 'oi-drop-after', 'oi-drop-inside');
+      drag.indicator = null;
+    }
+    drag.drop = null;
+  }
+
+  function clearAutoExpand() {
+    if (drag.autoTimer) {
+      clearTimeout(drag.autoTimer);
+      drag.autoTimer = 0;
+    }
+    drag.autoKey = null;
+  }
+
+  // 拖到收起的可展开分组中间，停留约 500ms 自动展开（可选增强）。
+  function scheduleAutoExpand(node) {
+    if (drag.autoKey === node.key) return;
+    clearAutoExpand();
+    drag.autoKey = node.key;
+    drag.autoTimer = setTimeout(function () {
+      drag.autoTimer = 0;
+      if (!drag.active || drag.autoKey !== node.key) return;
+      setExpanded(node, true); // 复用统一的展开入口（本地改态 + 通知宿主）
+    }, 500);
+  }
+
+  function updateDropTarget(x, y) {
+    const el = document.elementFromPoint(x, y);
+    const targetRow = el && el.closest ? el.closest('.oi-row') : null;
+    if (!targetRow || targetRow.hidden) { clearDropIndicator(); clearAutoExpand(); return; }
+    const targetKey = targetRow.dataset.key;
+    const target = model.byKey.get(targetKey);
+    if (!target) { clearDropIndicator(); clearAutoExpand(); return; }
+
+    // 行内位置：中间 50% 且目标是分组 → 拖入内部；其余按上/下半区判前/后。
+    const rect = targetRow.getBoundingClientRect();
+    const relY = (y - rect.top) / Math.max(1, rect.height);
+    let zone = relY < 0.5 ? 'before' : 'after';
+    if (target.kind === 'group' && relY >= 0.25 && relY <= 0.75) zone = 'inside';
+
+    const drop = computeDrop(model, drag.key, targetKey, zone);
+    if (!drop) { clearDropIndicator(); clearAutoExpand(); return; }
+
+    if (!drag.drop || drag.drop.targetKey !== targetKey || drag.drop.zone !== zone) {
+      clearDropIndicator();
+      targetRow.classList.add(zone === 'inside' ? 'oi-drop-inside'
+        : zone === 'before' ? 'oi-drop-before' : 'oi-drop-after');
+      drag.indicator = targetRow;
+      drag.drop = { targetKey: targetKey, zone: zone, parent: drop.parent, index: drop.index };
+    } else {
+      drag.drop.parent = drop.parent;
+      drag.drop.index = drop.index;
+    }
+
+    if (zone === 'inside' && hasChildren(target) && !target.expanded) scheduleAutoExpand(target);
+    else clearAutoExpand();
+  }
+
+  /* ---- 拖拽影子 ---- */
+
+  function updateGhost(x, y) {
+    const ghost = drag.ghost;
+    if (!ghost) return;
+    const w = ghost.offsetWidth;
+    const h = ghost.offsetHeight;
+    let left = x + 14;
+    let top = y + 12;
+    if (left + w > window.innerWidth - 4) left = x - w - 8;
+    if (top + h > window.innerHeight - 4) top = y - h - 8;
+    ghost.style.transform = 'translate(' + Math.round(Math.max(0, left)) + 'px,' + Math.round(Math.max(0, top)) + 'px)';
+  }
+
+  function startDrag(e) {
+    const node = model.byKey.get(drag.key);
+    if (!node) { cleanupDrag(); return; }
+    drag.active = true;
+    closeMenu();
+    document.body.classList.add('oi-dragging');
+
+    const row = model.rows.get(node.key);
+    if (row) {
+      row.classList.add('is-dragging');
+      if (row.setPointerCapture) {
+        try { row.setPointerCapture(drag.pointerId); } catch (err) { /* 忽略 */ }
+      }
+    }
+
+    const ghost = document.createElement('div');
+    ghost.className = 'oi-drag-ghost';
+    const icon = document.createElement('span');
+    icon.className = 'oi-icon ' + (node.kind === 'group' ? 'oi-icon--group' : 'oi-icon--bookmark');
+    icon.innerHTML = node.kind === 'group' ? ICONS.folder : ICONS.bookmark;
+    const label = document.createElement('span');
+    label.className = 'oi-name';
+    label.textContent = node.name || '（未命名）';
+    ghost.appendChild(icon);
+    ghost.appendChild(label);
+    document.body.appendChild(ghost);
+    drag.ghost = ghost;
+    updateGhost(e.clientX, e.clientY);
+  }
+
+  function cleanupDrag() {
+    const key = drag.key;
+    const pointerId = drag.pointerId;
+    if (key !== null) {
+      const row = model.rows.get(key);
+      if (row) {
+        row.classList.remove('is-dragging');
+        if (row.releasePointerCapture) {
+          try {
+            if (!row.hasPointerCapture || row.hasPointerCapture(pointerId)) row.releasePointerCapture(pointerId);
+          } catch (err) { /* 忽略 */ }
+        }
+      }
+    }
+    clearDropIndicator();
+    clearAutoExpand();
+    if (drag.ghost) { drag.ghost.remove(); drag.ghost = null; }
+    document.body.classList.remove('oi-dragging');
+    drag.key = null;
+    drag.pointerId = null;
+    drag.active = false;
+  }
+
+  function cancelDrag() {
+    if (drag.key === null) return;
+    armClickSuppression();
+    cleanupDrag();
+  }
+
+  function onPointerDown(e) {
+    if (e.button !== 0 || e.isPrimary === false || e.pointerType === 'touch') return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target || target.closest('button.oi-twisty') || menu.contains(target)) return;
+    const row = target.closest('.oi-row');
+    if (!row || row.hidden) return;
+    const key = row.dataset.key;
+    if (!model.byKey.has(key)) return;
+    drag.key = key;
+    drag.pointerId = e.pointerId;
+    drag.startX = e.clientX;
+    drag.startY = e.clientY;
+    drag.active = false;
+  }
+
+  function onPointerMove(e) {
+    if (drag.key === null || e.pointerId !== drag.pointerId) return;
+    if (e.buttons === 0) { cancelDrag(); return; } // pointerup 在窗口外丢失：没按住就及时清掉残留拖拽态
+    if (!drag.active) {
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      if (Math.sqrt(dx * dx + dy * dy) < 4) return; // 移动不超过约 4px 不算拖拽
+      startDrag(e);
+    }
+    e.preventDefault();
+    updateGhost(e.clientX, e.clientY);
+    updateDropTarget(e.clientX, e.clientY);
+  }
+
+  function onPointerUp(e) {
+    if (drag.key === null || e.pointerId !== drag.pointerId) return;
+    if (drag.active) {
+      const drop = drag.drop;
+      if (drop) post({ type: 'move', key: drag.key, parent: drop.parent, index: drop.index });
+      armClickSuppression();
+      cleanupDrag();
+    } else {
+      cleanupDrag(); // 没超过阈值：就是一次普通点击，让 click 正常发生
+    }
+  }
+
+  function onPointerCancel(e) {
+    if (drag.key === null || e.pointerId !== drag.pointerId) return;
+    cancelDrag();
+  }
+
+  /* ================================================================
+   * 点击 / 双击 / 键盘
+   * ================================================================ */
+
+  function focusTree() {
+    try { tree.focus({ preventScroll: true }); } catch (err) { tree.focus(); }
+  }
+
+  function onTreeClick(e) {
+    if (suppressClick) { suppressClick = false; return; }
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target) return;
+    const row = target.closest('.oi-row');
+    if (!row) return;
+    const node = model.byKey.get(row.dataset.key);
+    if (!node) return;
+
+    if (target.closest('button.oi-twisty')) {
+      setExpanded(node, !node.expanded); // 点箭头：只切换展开，不选中
+      focusTree();
+      return;
+    }
+    focusTree();
+    selectNode(node.key, { notify: true, evenIfSame: true });
+  }
+
+  function onTreeDblClick(e) {
+    if (suppressClick) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target || target.closest('button.oi-twisty')) return;
+    const row = target.closest('.oi-row');
+    if (!row) return;
+    const node = model.byKey.get(row.dataset.key);
+    if (!node) return;
+    if (node.kind === 'bookmark') {
+      post({ type: 'activate', key: node.key });
+    } else {
+      // 双击分组：像目录一样展开/收起（有子节点时才能切换）。
+      setExpanded(node, !node.expanded);
+    }
+  }
+
+  // 选中项被折叠隐藏（不在 visible 里）时，按全序找同方向最近的可见节点；
+  // 一个都没有就退到最近的可见祖先（通常就是折叠它的分组），别错选到 visible[0]。
+  function nearestVisibleSelection(delta) {
+    const current = model.byKey.get(model.selectedKey);
+    if (!current) return null;
+    const from = model.order.indexOf(current);
+    for (let i = from + delta; i >= 0 && i < model.order.length; i += delta) {
+      if (isNodeVisible(model.order[i])) return model.order[i];
+    }
+    for (let p = current.parent; p !== null;) {
+      const parent = model.byKey.get(p);
+      if (!parent) return null;
+      if (isNodeVisible(parent)) return parent;
+      p = parent.parent;
+    }
+    return null;
+  }
+
+  function moveSelection(delta) {
+    const visible = visibleNodes();
+    if (!visible.length) return;
+    const index = visible.findIndex(function (node) { return node.key === model.selectedKey; });
+    const next = index < 0
+      ? nearestVisibleSelection(delta)
+      : visible[Math.max(0, Math.min(visible.length - 1, index + delta))];
+    if (!next || next.key === model.selectedKey) return;
+    selectNode(next.key, { notify: true });
+    const row = model.rows.get(next.key);
+    if (row) row.scrollIntoView({ block: 'nearest' });
+  }
+
+  function onTreeKeyDown(e) {
+    if (e.target instanceof Element && e.target.closest('button.oi-twisty')) return;
+    // Shift+F10 / ContextMenu 键：用当前选中项打开右键菜单（键盘可达）。
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      e.preventDefault();
+      openSelectedMenu();
+      return;
+    }
+    const node = model.byKey.get(model.selectedKey);
+
+    if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(1); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); moveSelection(-1); return; }
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      if (!node) return;
+      if (hasChildren(node)) {
+        if (!node.expanded) { setExpanded(node, true); return; }
+        const first = (model.children.get(node.key) || [])[0];
+        if (first) {
+          selectNode(first.key, { notify: true });
+          const row = model.rows.get(first.key);
+          if (row) row.scrollIntoView({ block: 'nearest' });
+        }
+      }
+      return;
+    }
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      if (!node) return;
+      if (hasChildren(node) && node.expanded) { setExpanded(node, false); return; }
+      if (node.parent !== null) {
+        selectNode(node.parent, { notify: true });
+        const row = model.rows.get(node.parent);
+        if (row) row.scrollIntoView({ block: 'nearest' });
+      }
+      return;
+    }
+    if (e.key === 'Enter') {
+      if (node && node.kind === 'bookmark') { e.preventDefault(); post({ type: 'activate', key: node.key }); }
+    }
+  }
+
+  function onGlobalKeyDown(e) {
+    if (e.key !== 'Escape') return;
+    let handled = false;
+    if (drag.key !== null) { cancelDrag(); handled = true; }
+    if (!menu.hidden) { closeMenu(); handled = true; }
+    if (handled) e.preventDefault();
+  }
+
+  function onWindowBlur() {
+    closeMenu();
+    if (drag.key !== null) cancelDrag();
+  }
+
+  /* ================================================================
+   * 事件绑定与初始化
+   * ================================================================ */
+
+  function bindEvents() {
+    tree.addEventListener('click', onTreeClick);
+    tree.addEventListener('dblclick', onTreeDblClick);
+    tree.addEventListener('keydown', onTreeKeyDown);
+    tree.addEventListener('scroll', onTreeScroll, { passive: true });
+    tree.addEventListener('pointerdown', onPointerDown);
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('keydown', onGlobalKeyDown);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('resize', closeMenu);
+
+    document.addEventListener('pointerdown', onDocumentPointerDown, true);
+    document.addEventListener('contextmenu', onDocumentContextMenu);
+    menu.addEventListener('click', onMenuClick);
+    menu.addEventListener('keydown', onMenuKeyDown);
+  }
+
+  function showError() {
+    tree.textContent = '';
+    const box = document.createElement('div');
+    box.className = 'oi-placeholder oi-placeholder--error';
+    box.setAttribute('role', 'alert');
+    box.textContent = '书签面板加载失败，请点击工具栏的刷新按钮重试';
+    tree.appendChild(box);
+  }
+
+  function init() {
+    try {
+      const state = window.__OI_STATE__;
+      if (!state || typeof state !== 'object' || !Array.isArray(state.nodes)) {
+        showError();
+        return;
+      }
+      buildModel(state);
+      renderTree();
+      restoreScroll(state.scrollTop);
+    } catch (err) {
+      console.error('[oi-bookmark] 初始化书签树失败', err);
+      showError();
+    }
+  }
+
+  bindEvents();
+  init();
+
+  // 本地测试钩子：只有测试页面先注入 window.__OI_TEST_HOOK__ 时才暴露纯函数；
+  // 真实环境不存在的，不影响任何正常逻辑。
+  if (typeof window.__OI_TEST_HOOK__ === 'function') {
+    try {
+      window.__OI_TEST_HOOK__({
+        computeDrop: computeDrop,
+        isDescendant: isDescendant,
+        siblingsExcluding: siblingsExcluding,
+        getModel: function () { return model; }
+      });
+    } catch (err) {
+      console.error('[oi-bookmark] 测试钩子执行失败', err);
+    }
+  }
+})();
+</script>
+</body>
+</html>

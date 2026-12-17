@@ -1,6 +1,6 @@
 id = "lwf.oi-bookmark"
 name = "oi-bookmark"
-version = "0.3.17"
+version = "0.3.18"
 description = "分组书签：在代码行尾与行号槽标记书签，从侧边树面板一键跳转。"
 authors = ["lwf"]
 license = "MIT"
@@ -110,46 +110,8 @@ command = "new-group"
 menu = "tools"
 command = "import-bookmarks"
 
-# 树条目右键菜单：分组可新建书签/重命名/删除，书签可跳转/重命名/删除。
-# 命令会收到条目 key 作为参数（g:<id> 或 b:<id>）。
-[[contributes.menus]]
-menu = "viewItem.context"
-view = "bookmarks"
-command = "create-bookmark"
-when = "viewItemKind == g"
-
-[[contributes.menus]]
-menu = "viewItem.context"
-view = "bookmarks"
-command = "jump-to-bookmark"
-when = "viewItemKind == b"
-
-[[contributes.menus]]
-menu = "viewItem.context"
-view = "bookmarks"
-command = "edit-bookmark"
-when = "viewItemKind == b"
-
-[[contributes.menus]]
-menu = "viewItem.context"
-view = "bookmarks"
-command = "rename-item"
-
-[[contributes.menus]]
-menu = "viewItem.context"
-view = "bookmarks"
-command = "delete-item"
-
-# 调整同级顺序（上移/下移）：分组和书签都可操作，只在本层级内交换相邻兄弟。
-[[contributes.menus]]
-menu = "viewItem.context"
-view = "bookmarks"
-command = "move-item-up"
-
-[[contributes.menus]]
-menu = "viewItem.context"
-view = "bookmarks"
-command = "move-item-down"
+# 原 `viewItem.context` 菜单只在原生树条目上出现，自绘 HTML 树里永远不会触发，已删除；
+# 树内右键菜单改由 src/tree.html 发 `context` 消息，复用上面这些命令。
 
 # 右侧工具窗口：书签树。
 [[contributes.views]]
