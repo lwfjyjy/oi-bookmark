@@ -3,6 +3,7 @@
 use super::*;
 use crate::editor::GUTTER_ICON;
 use crate::model::{CORRUPT_STORE_MESSAGE, Kind};
+use crate::ui::GITIGNORE_HINT;
 use openidea_plugin::language_features::{Document, LanguageFeatures};
 use openidea_plugin::mock::MockHost;
 use openidea_plugin::providers::Providers;
@@ -49,6 +50,11 @@ fn state_with(plugin: &mut BookmarkPlugin, ctx: &Invocation) -> serde_json::Valu
 /// 同上，用 MockHost 便捷版的封装。
 fn tree_state(plugin: &mut BookmarkPlugin, host: &MockHost) -> serde_json::Value {
     state_with(plugin, &host.invocation())
+}
+
+/// 自绘顶部工具栏按钮发来的 message 事件（action 是 6 个自绘按钮 id 之一）。
+fn toolbar_event(action: &str) -> ViewEvent {
+    ViewEvent::Message(serde_json::json!({"type": "toolbar", "action": action}).to_string())
 }
 
 /// 当前面板里第一个书签节点的 stale 标记。
@@ -680,12 +686,12 @@ fn default_expanded_false_starts_collapsed_and_toggles_still_work() {
     assert!(expanded_of(&mut plugin));
     // 全部收起 → 即使默认是收起，也写显式覆盖，仍是收起。
     plugin
-        .handle(VIEW_ID, ViewEvent::Button("collapse-all".into()), &ctx)
+        .handle(VIEW_ID, toolbar_event("collapse-all"), &ctx)
         .unwrap();
     assert!(!expanded_of(&mut plugin));
     // 全部展开 → 默认收起时必须写显式覆盖（不能只清空），分组才真的展开。
     plugin
-        .handle(VIEW_ID, ViewEvent::Button("expand-all".into()), &ctx)
+        .handle(VIEW_ID, toolbar_event("expand-all"), &ctx)
         .unwrap();
     assert!(expanded_of(&mut plugin));
 }
@@ -870,6 +876,142 @@ fn message_select_scroll_expand_collapse_do_not_refresh() {
         refreshes,
         "select/scroll/expand/collapse 不应触发 refresh_view"
     );
+}
+
+#[test]
+fn search_message_updates_tree_state_without_refresh() {
+    let host = mock();
+    let ctx = host.invocation();
+    let mut plugin = BookmarkPlugin::default();
+    add(&mut plugin, &host, "入口", "");
+
+    // 默认查询词是空串（camelCase 的 searchQuery）。
+    assert_eq!(tree_state(&mut plugin, &host)["searchQuery"], "");
+    let refreshes = host.refreshed_views().len();
+    plugin
+        .handle(
+            VIEW_ID,
+            ViewEvent::Message(r#"{"type":"search","query":"abc"}"#.into()),
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(plugin.tree_search, "abc");
+    assert_eq!(tree_state(&mut plugin, &host)["searchQuery"], "abc");
+    assert_eq!(
+        host.refreshed_views().len(),
+        refreshes,
+        "search 不应触发 refresh_view"
+    );
+}
+
+#[test]
+fn search_query_with_angle_bracket_is_escaped_in_state_html() {
+    let host = mock();
+    let ctx = host.invocation();
+    let mut plugin = BookmarkPlugin::default();
+    add(&mut plugin, &host, "入口", "");
+    // 查询词里带 `</script>`：注入状态时必须把 `<` 转义成 \u003c，不能产生裸的闭合标签。
+    plugin.tree_search = "</script><script>alert(1)</script>".into();
+
+    let view = plugin.render(VIEW_ID, None, &ctx).unwrap();
+    let Body::Html(html) = view.body else {
+        panic!("应渲染为自绘 HTML 页面");
+    };
+    assert!(html.contains(r#""searchQuery":"\u003c/script>"#));
+    assert_eq!(
+        html.matches("</script>").count(),
+        1,
+        "只应有 tree.html 自己那个 </script>"
+    );
+    assert_eq!(
+        state_with(&mut plugin, &ctx)["searchQuery"],
+        "</script><script>alert(1)</script>"
+    );
+}
+
+#[test]
+fn tree_state_reports_gitignore_hint_and_normal_view_has_empty_toolbar() {
+    let host = mock();
+    let ctx = host.invocation();
+    let mut plugin = BookmarkPlugin::default();
+    add(&mut plugin, &host, "入口", "");
+
+    let view = plugin.render(VIEW_ID, None, &ctx).unwrap();
+    assert!(view.toolbar.is_empty(), "正常树视图不再用原生工具栏");
+    let state = state_with(&mut plugin, &ctx);
+    assert_eq!(state["gitignoreHint"], GITIGNORE_HINT);
+}
+
+#[test]
+fn empty_bookmark_tree_still_renders_html_with_empty_nodes() {
+    let host = mock();
+    let ctx = host.invocation();
+    let mut plugin = BookmarkPlugin::default();
+
+    let view = plugin.render(VIEW_ID, None, &ctx).unwrap();
+    assert!(
+        matches!(view.body, Body::Html(_)),
+        "空书签也应渲染自绘 HTML（占位文字由前端显示）"
+    );
+    assert!(view.toolbar.is_empty());
+    let state = state_with(&mut plugin, &ctx);
+    assert_eq!(state["nodes"], serde_json::json!([]), "空书签不传默认分组");
+    assert_eq!(state["searchQuery"], "");
+}
+
+#[test]
+fn empty_bookmark_tree_shows_new_group_after_toolbar_add_group() {
+    let host = mock();
+    let ctx = host.invocation();
+    let mut plugin = BookmarkPlugin::default();
+    // 新库只有自动建的「默认」分组：不露出默认组，nodes 为空。
+    assert_eq!(
+        tree_state(&mut plugin, &host)["nodes"],
+        serde_json::json!([])
+    );
+
+    // 空库通过工具栏 add-group 建出用户分组后要能看到树，否则刚建的分组立刻就不见了。
+    host.answer_next_prompt(Some(&["新组"]));
+    plugin
+        .handle(VIEW_ID, toolbar_event("add-group"), &ctx)
+        .unwrap();
+    let state = tree_state(&mut plugin, &host);
+    let nodes = state["nodes"].as_array().unwrap();
+    assert!(!nodes.is_empty(), "新建分组后应该看到树");
+    assert!(nodes.iter().any(|n| n["name"] == "新组"));
+}
+
+#[test]
+fn toolbar_message_dispatches_the_same_actions_as_native_buttons() {
+    let host = mock();
+    let ctx = host.invocation();
+    let mut plugin = BookmarkPlugin::default();
+    let send = |plugin: &mut BookmarkPlugin, action: &str| {
+        plugin.handle(VIEW_ID, toolbar_event(action), &ctx).unwrap();
+    };
+
+    // gitignore-hint：与原按钮一致，弹出完整说明。
+    send(&mut plugin, "gitignore-hint");
+    assert_eq!(host.notifications().last().unwrap().body, GITIGNORE_HINT);
+
+    // refresh：重读书签文件并刷新视图。
+    let refreshes = host.refreshed_views().len();
+    send(&mut plugin, "refresh");
+    assert!(host.refreshed_views().len() > refreshes);
+
+    // add-group：走 new_group（MockHost 的输入预设为「新组」）。
+    host.answer_next_prompt(Some(&["新组"]));
+    send(&mut plugin, "add-group");
+    assert!(
+        Store::load("/proj")
+            .nodes()
+            .iter()
+            .any(|n| n.name == "新组"),
+        "toolbar add-group 应新建分组"
+    );
+
+    // 未知 action 忽略，不报错。
+    send(&mut plugin, "no-such-action");
 }
 
 #[test]
@@ -1410,6 +1552,14 @@ fn corrupt_store_shows_error_and_is_never_overwritten() {
     };
     assert!(message.contains("已损坏"), "{message}");
     assert!(!message.contains("还没有书签"), "{message}");
+    assert_eq!(view.toolbar.len(), 1, "损坏错误态保留「刷新」原生按钮");
+    assert_eq!(view.toolbar[0].id, "refresh");
+    assert_eq!(view.toolbar[0].label, "刷新");
+    // 错误态上的「刷新」按钮真的可点：走 handle_view_action 的 refresh 不报错，损坏状态保持原样。
+    plugin
+        .handle(VIEW_ID, ViewEvent::Button("refresh".into()), &ctx)
+        .unwrap();
+    assert_eq!(Store::load_error("/proj"), Some(CORRUPT_STORE_MESSAGE));
 
     // 还能打开新增草稿，但保存必须报损坏：原文件一字不改，不发成功通知，草稿保留。
     plugin.create_bookmark(&ctx, None).unwrap();

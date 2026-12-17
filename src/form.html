@@ -527,6 +527,7 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
   let stateTimer = 0;
   let saving = false;
   let suppressFocusOpen = false; // 代码主动 focus 输入框时，避免被 focus 监听再次打开面板
+  let pointerInCascader = false; // 指针在级联内按下：Safari 点 button 不获焦，blur 要等 click 处理完再判
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -1186,6 +1187,7 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
       if (event.relatedTarget && els.cascader.contains(event.relatedTarget)) return;
       window.setTimeout(function () {
         if (!model.open) return;
+        if (pointerInCascader) return; // 指针还按在级联内：click 马上处理，别抢先关面板
         if (els.cascader.contains(document.activeElement)) return;
         closePanel();
       }, 0);
@@ -1203,10 +1205,16 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
     els.columns.addEventListener('click', onCascaderClick);
     els.columns.addEventListener('keydown', onCascaderKeyDown);
     els.searchList.addEventListener('click', onSearchClick);
+    // 面板内 mousedown 一律阻止默认：空白处不抢焦点，选项 button 也不抢焦点。
+    // Safari/WKWebView 点 <button> 不获焦，反而把输入框焦点丢回 body（relatedTarget=null），
+    // 那时 trigger 的 blur 监听会在 click 之前把面板关掉 —— 必须阻止这次默认失焦。
     els.panel.addEventListener('mousedown', function (event) {
-      if (event.target instanceof Element && event.target.closest('button')) return;
-      event.preventDefault(); // 点面板空白处保持输入框焦点，别导致失焦误关
+      event.preventDefault();
     });
+    // 兜底：个别 WebView 的 mousedown preventDefault 拦不住失焦，按下期间先别让 blur 关面板。
+    els.cascader.addEventListener('pointerdown', function () { pointerInCascader = true; });
+    window.addEventListener('pointerup', function () { pointerInCascader = false; });
+    window.addEventListener('pointercancel', function () { pointerInCascader = false; });
 
     // 点击面板外关闭（面板内的按下不算）
     document.addEventListener('mousedown', function (event) {
@@ -1223,11 +1231,11 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
       }
     });
 
-    // 页面滚动时关闭；面板列内部的滚动不关
+    // 页面滚动时关闭；级联控件自己的滚动不关（面板列内滚动、聚焦时输入框滚动）
     window.addEventListener('scroll', function (event) {
       if (!model.open) return;
       const target = event.target;
-      if (target instanceof Element && els.panel.contains(target)) return;
+      if (target instanceof Element && els.cascader.contains(target)) return;
       closePanel();
     }, true);
 

@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "openidea-plugin-lwf-oi-bookmark"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "openidea-plugin",
  "serde",

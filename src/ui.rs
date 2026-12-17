@@ -19,7 +19,7 @@ const FORM_HTML: &str = include_str!("form.html");
 const STATE_PLACEHOLDER: &str = "/*__OI_STATE__*/null";
 
 /// 书签文件建议加入 .gitignore 的完整说明：既作提示按钮的悬浮 title，也作点击后的通知正文。
-const GITIGNORE_HINT: &str =
+pub(crate) const GITIGNORE_HINT: &str =
     "建议把 .openidea/oi-bookmark.json 加入 .gitignore，避免切换分支时书签文件被覆盖";
 
 /// 找出「失效书签」：锚点在对应文件里已找不到（多半是切到了别的分支、或该行代码被改）。
@@ -68,6 +68,10 @@ struct TreeState<'a> {
     nodes: Vec<TreeStateNode>,
     selected: Option<&'a str>,
     scroll_top: u32,
+    /// 顶部搜索框的查询词（前端过滤用，重绘时回显）。
+    search_query: &'a str,
+    /// 顶部提示按钮的完整说明（原 GITIGNORE_HINT）。
+    gitignore_hint: &'a str,
 }
 
 /// 前端树里的一行节点。`nodes` 按显示顺序（前序、深度优先）摊平，父节点一定在前。
@@ -193,6 +197,15 @@ enum ViewMessage {
     Scroll {
         top: f64,
     },
+    /// 顶部搜索框输入：只记下查询词，不刷新（前端自己过滤）。
+    Search {
+        query: String,
+    },
+    /// 自绘顶部工具栏的按钮：action 对应 6 个自绘按钮 id
+    /// （add-group / import / refresh / collapse-all / expand-all / gitignore-hint）。
+    Toolbar {
+        action: String,
+    },
     Context {
         key: String,
         action: String,
@@ -290,10 +303,14 @@ fn tree_view(
     missing: &HashSet<u64>,
     selected: Option<&str>,
     scroll_top: u32,
+    search_query: &str,
 ) -> Result<View, Error> {
     let total = store.count_bookmarks();
-    let body = if total == 0 {
-        Body::Message("还没有书签。在编辑器里按 Shift+Alt+D 添加。".into())
+    // 空书签时也渲染自绘 HTML：顶部工具栏和搜索框要一直在，占位文字由前端显示。
+    // 新库自动建的「默认」分组不露出：0 个书签且只有它一个分组时 nodes 为空，前端显示占位。
+    // 但用户通过工具栏「新建分组」建出额外分组后要能看到树，否则刚建的分组立刻就不见了。
+    let nodes = if total == 0 && store.group_count() <= 1 {
+        Vec::new()
     } else {
         let mut nodes = Vec::new();
         push_state_nodes(
@@ -305,29 +322,20 @@ fn tree_view(
             missing,
             &mut nodes,
         );
-        let state = TreeState {
-            nodes,
-            selected,
-            scroll_top,
-        };
-        // 状态字符串里可能含 `<`：先转义成 \u003c，防止 `</script>` 提前结束脚本。
-        let json = serde_json::to_string(&state)
-            .map_err(|e| Error::Failed(format!("生成书签树状态失败：{e}")))?;
-        Body::Html(html_with_state(TREE_HTML, &json))
+        nodes
     };
-    // 工具栏只保留图标按钮，鼠标悬浮显示名称（title = label）：
-    // 新建分组 / 导入 / 刷新 / 全部收起 / 全部展开。
-    // 新增书签走编辑器右键或快捷键，编辑、删除等走 HTML 树条目的右键菜单。
-    Ok(View::new(body)
-        .button(Button::new("add-group", "新建分组").icon("plus"))
-        .button(Button::new("import", "导入 Bookmark-X").icon("download"))
-        .button(Button::new("refresh", "刷新").icon("refresh"))
-        .button(Button::new("collapse-all", "全部收起").icon("collapse-all"))
-        .button(Button::new("expand-all", "全部展开").icon("expand-all"))
-        // 提示按钮：图标占位，label 是完整说明（宿主会把 label 渲染成鼠标悬浮的 title）。
-        // 点一下也能弹出完整提示，方便看不到悬浮提示时查看。
-        .button(Button::new("gitignore-hint", GITIGNORE_HINT).icon("info"))
-        .status(&format!("{total} 个书签")))
+    let state = TreeState {
+        nodes,
+        selected,
+        scroll_top,
+        search_query,
+        gitignore_hint: GITIGNORE_HINT,
+    };
+    // 状态字符串里可能含 `<`：先转义成 \u003c，防止 `</script>` 提前结束脚本。
+    let json = serde_json::to_string(&state)
+        .map_err(|e| Error::Failed(format!("生成书签树状态失败：{e}")))?;
+    // 顶部工具栏（原 6 个按钮 + 搜索框）改由 tree.html 自绘，原生 View.toolbar 留空。
+    Ok(View::new(Body::Html(html_with_state(TREE_HTML, &json))).status(&format!("{total} 个书签")))
 }
 
 impl BookmarkPlugin {
@@ -364,6 +372,10 @@ impl BookmarkPlugin {
             ViewMessage::Expand { key } => self.set_expanded(key, true, false),
             ViewMessage::Collapse { key } => self.set_expanded(key, false, false),
             ViewMessage::Scroll { top } => self.tree_scroll = scroll_top(top),
+            // 搜索框只记查询词不刷新：前端自己按词过滤，重绘时状态里会带回它。
+            ViewMessage::Search { query } => self.tree_search = query,
+            // 自绘工具栏的按钮与原来的原生按钮走同一份逻辑。
+            ViewMessage::Toolbar { action } => self.handle_view_action(&action, ctx)?,
             ViewMessage::Context { key, action } => {
                 if let Some(cmd) = context_command(&action) {
                     self.run_command(cmd, ctx, Some(&key))?;
@@ -384,6 +396,61 @@ impl BookmarkPlugin {
                 self.save_draft(ctx)?;
             }
             ViewMessage::FormCancel => self.cancel_draft(ctx),
+        }
+        Ok(())
+    }
+
+    /// 执行视图按钮动作：承接原 `ViewEvent::Button` 的全部分支，也是自绘工具栏 `toolbar`
+    /// 消息的入口（action 对应 6 个自绘按钮 id：add-group / import / refresh /
+    /// collapse-all / expand-all / gitignore-hint）。
+    /// `add` / `edit` / `delete` 是原 `ViewEvent::Button` 的历史兼容分支（没有自绘按钮
+    /// producer），不要删它们；未知 action 忽略。
+    fn handle_view_action(&mut self, action: &str, ctx: &Invocation) -> Result<(), Error> {
+        match action {
+            // 选中任意节点时，新建的书签/分组落到该节点下面。
+            "add" => {
+                self.create_bookmark(ctx, self.selected_id())?;
+            }
+            "add-group" => {
+                self.new_group(ctx, self.selected_id())?;
+            }
+            "import" => {
+                self.import_bookmarks(ctx)?;
+            }
+            "edit" => {
+                if let Some(id) = self.selected_bookmark_id() {
+                    self.edit_bookmark(ctx, Some(&id.to_string()))?;
+                }
+            }
+            "delete" => {
+                if let Some(key) = self.selected.clone() {
+                    self.delete_item(ctx, &key)?;
+                }
+            }
+            "refresh" => {
+                // 用户主动刷新：强制重读书签文件，拉齐外部改动后再重绘。
+                self.refresh(ctx, true);
+                self.refresh_editor_markers(ctx);
+            }
+            // 全部展开/收起：给当前所有「有子节点」的 key 写显式覆盖。
+            // 不能只清空覆盖回到默认——默认收起(false)时清空反而会让它们全部展开。
+            "collapse-all" | "expand-all" => {
+                let open = action == "expand-all";
+                let root = ctx.project().map(|p| p.root()).transpose()?;
+                self.expanded.clear();
+                if let Some(root) = root {
+                    let store = Store::load(&root);
+                    let mut keys = Vec::new();
+                    collect_parent_keys(store.nodes(), &mut keys);
+                    self.expanded.extend(keys.into_iter().map(|k| (k, open)));
+                }
+                host::refresh_view(VIEW_ID);
+            }
+            // 提示按钮：弹出完整说明（鼠标悬浮提示之外的兜底查看方式）。
+            "gitignore-hint" => {
+                host::notify(NotificationLevel::Info, PLUGIN_NAME, GITIGNORE_HINT);
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -424,7 +491,10 @@ impl Views for BookmarkPlugin {
         let store = Store::load(&root);
         // 书签文件损坏时给出可理解的错误态，不能显示成「还没有书签」诱导用户覆盖。
         if let Some(message) = Store::load_error(&root) {
-            return Ok(View::message(message));
+            // 原生 View 工具栏没有其它入口了，损坏态留一个「刷新」按钮让用户重试。
+            return Ok(
+                View::message(message).button(Button::new("refresh", "刷新").icon("refresh"))
+            );
         }
         // 每次渲染现读「默认展开」设置：设置页改完立即生效，无需重启。
         let default_expanded = host::setting_bool("defaultExpanded").unwrap_or(true);
@@ -437,58 +507,15 @@ impl Views for BookmarkPlugin {
                 &missing_ids(&store, ctx, &self.scan),
                 self.selected.as_deref(),
                 self.tree_scroll,
+                self.tree_search.as_str(),
             )?,
         })
     }
 
     fn handle(&mut self, _view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         match event {
-            ViewEvent::Button(id) => match id.as_str() {
-                // 选中任意节点时，新建的书签/分组落到该节点下面。
-                "add" => {
-                    self.create_bookmark(ctx, self.selected_id())?;
-                }
-                "add-group" => {
-                    self.new_group(ctx, self.selected_id())?;
-                }
-                "import" => {
-                    self.import_bookmarks(ctx)?;
-                }
-                "edit" => {
-                    if let Some(id) = self.selected_bookmark_id() {
-                        self.edit_bookmark(ctx, Some(&id.to_string()))?;
-                    }
-                }
-                "delete" => {
-                    if let Some(key) = self.selected.clone() {
-                        self.delete_item(ctx, &key)?;
-                    }
-                }
-                "refresh" => {
-                    // 用户主动刷新：强制重读书签文件，拉齐外部改动后再重绘。
-                    self.refresh(ctx, true);
-                    self.refresh_editor_markers(ctx);
-                }
-                // 全部展开/收起：给当前所有「有子节点」的 key 写显式覆盖。
-                // 不能只清空覆盖回到默认——默认收起(false)时清空反而会让它们全部展开。
-                "collapse-all" | "expand-all" => {
-                    let open = id == "expand-all";
-                    let root = ctx.project().map(|p| p.root()).transpose()?;
-                    self.expanded.clear();
-                    if let Some(root) = root {
-                        let store = Store::load(&root);
-                        let mut keys = Vec::new();
-                        collect_parent_keys(store.nodes(), &mut keys);
-                        self.expanded.extend(keys.into_iter().map(|k| (k, open)));
-                    }
-                    host::refresh_view(VIEW_ID);
-                }
-                // 提示按钮：弹出完整说明（鼠标悬浮提示之外的兜底查看方式）。
-                "gitignore-hint" => {
-                    host::notify(NotificationLevel::Info, PLUGIN_NAME, GITIGNORE_HINT);
-                }
-                _ => {}
-            },
+            // 原生按钮（损坏错误态的「刷新」）与自绘工具栏消息共用同一份动作分发。
+            ViewEvent::Button(id) => self.handle_view_action(&id, ctx)?,
             // 自绘 HTML 页面（树/表单）发来的 JSON 消息（契约见 src/tree.html、src/form.html）。
             ViewEvent::Message(text) => self.handle_view_message(&text, ctx)?,
             // 双击书签跳转；分组不处理。

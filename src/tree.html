@@ -5,9 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>书签</title>
 <style>
-  /* ---- 基础布局：整页透明，书签树自身是全高滚动容器 ---- */
+  /* ---- 基础布局：整页透明，自上而下 = 工具栏 + 全高滚动树 ---- */
   html, body { height: 100%; margin: 0; padding: 0; }
   body {
+    display: flex;
+    flex-direction: column;
     background: transparent;
     color: var(--openidea-fg);
     font-family: var(--openidea-font-ui, sans-serif);
@@ -15,8 +17,79 @@
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
   }
+  /* 自绘顶部工具栏：左侧 6 个图标按钮，右侧搜索框（原生 View 工具栏放不了输入框）。 */
+  #toolbar {
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0;
+    row-gap: 2px; /* 窄面板搜索框换行时，两行不要贴在一起 */
+    box-sizing: border-box;
+    min-width: 0;
+    padding: 2px 4px;
+    border-bottom: 1px solid var(--openidea-border);
+  }
+  .oi-toolbar-btn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--openidea-fg-muted);
+    cursor: pointer;
+  }
+  .oi-toolbar-btn:hover { color: var(--openidea-fg-strong); }
+  .oi-toolbar-btn:active { background: color-mix(in srgb, var(--openidea-fg-strong) 12%, transparent); }
+  .oi-toolbar-btn:focus-visible { outline: 2px solid var(--openidea-focus-ring); outline-offset: -2px; }
+  .oi-toolbar-btn--info { color: var(--openidea-info); }
+  .oi-toolbar-btn svg { display: block; }
+  #oi-tooltip {
+    position: fixed;
+    z-index: 3000;
+    width: max-content;
+    max-width: min(260px, calc(100vw - 8px));
+    box-sizing: border-box;
+    padding: 4px 7px;
+    border: 1px solid var(--openidea-border);
+    border-radius: 4px;
+    background: var(--openidea-bg-elevated);
+    color: var(--openidea-fg);
+    font-size: var(--openidea-font-size, 13px);
+    line-height: 1.4;
+    max-height: calc(100vh - 8px);
+    overflow: auto;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+    box-shadow: 0 2px 6px color-mix(in srgb, var(--openidea-fg) 16%, transparent);
+  }
+  #oi-tooltip[hidden] { display: none; }
+  #oi-search {
+    flex: 1 1 120px;
+    min-width: 0;
+    max-width: 240px;
+    margin: 0 0 0 auto;
+    padding: 3px 7px;
+    box-sizing: border-box;
+    color: var(--openidea-fg);
+    background: var(--openidea-bg-input);
+    border: 1px solid var(--openidea-border);
+    border-radius: 4px;
+    font-family: inherit;
+    font-size: inherit;
+    line-height: 1.4;
+  }
+  #oi-search::placeholder { color: var(--openidea-fg-muted); }
+  #oi-search:focus { outline: 1px solid var(--openidea-focus-ring); outline-offset: -1px; border-color: var(--openidea-focus-ring); }
   #tree {
-    height: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
     box-sizing: border-box;
     padding: 4px 0;
     overflow-y: auto;
@@ -123,6 +196,7 @@
     text-align: center;
     user-select: none;
   }
+  .oi-placeholder[hidden] { display: none; }
   .oi-placeholder--error { color: var(--openidea-warning); }
 
   /* ---- 自定义右键菜单 ---- */
@@ -235,6 +309,16 @@
 </style>
 </head>
 <body>
+<div id="toolbar" role="group" aria-label="书签工具栏">
+  <button type="button" class="oi-toolbar-btn" data-toolbar-action="add-group" data-tooltip="新建分组" aria-label="新建分组"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M7.5 1C7.77614 1 8 1.22386 8 1.5V7H13.5C13.7761 7 14 7.22386 14 7.5C14 7.77614 13.7761 8 13.5 8H8V13.5C8 13.7761 7.77614 14 7.5 14C7.22386 14 7 13.7761 7 13.5V8H1.5C1.22386 8 1 7.77614 1 7.5C1 7.22386 1.22386 7 1.5 7H7V1.5C7 1.22386 7.22386 1 7.5 1Z" fill="currentColor"/></svg></button>
+  <button type="button" class="oi-toolbar-btn" data-toolbar-action="import" data-tooltip="导入 Bookmark-X" aria-label="导入 Bookmark-X"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path d="M2.5 9.5V12C2.5 12.8284 3.17157 13.5 4 13.5H12C12.8284 13.5 13.5 12.8284 13.5 12V9.5" stroke="currentColor" stroke-linecap="round"/><path d="M8 2.5V10M5 7L8 10L11 7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <button type="button" class="oi-toolbar-btn" data-toolbar-action="refresh" data-tooltip="刷新" aria-label="刷新"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path d="M2.5 9V8C2.5 4.96243 4.96243 2.5 8 2.5C9.10679 2.5 10.1372 2.82692 11 3.38947" stroke="currentColor" stroke-linecap="round"/><path d="M5 12.6105C5.86278 13.1731 6.89321 13.5 8 13.5C11.0376 13.5 13.5 11.0376 13.5 8V7" stroke="currentColor" stroke-linecap="round"/><path d="M0.49997 7.50027L2.5 9.5L4.49998 7.50023" stroke="currentColor" stroke-linecap="round"/><path d="M11.5 8.49982L13.5 6.5L15.5 8.49982" stroke="currentColor" stroke-linecap="round"/></svg></button>
+  <button type="button" class="oi-toolbar-btn" data-toolbar-action="collapse-all" data-tooltip="全部收起" aria-label="全部收起"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6L11.5 2.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 13.5L8 10L11.5 13.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <button type="button" class="oi-toolbar-btn" data-toolbar-action="expand-all" data-tooltip="全部展开" aria-label="全部展开"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path d="M4.5 5.5L8 2L11.5 5.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 10.5L8 14L11.5 10.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <button type="button" class="oi-toolbar-btn oi-toolbar-btn--info" data-toolbar-action="gitignore-hint" data-tooltip="提示" aria-label="提示"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M7 11C7 11.5523 7.44772 12 8 12C8.55228 12 9 11.5523 9 11L9 8.5C9 7.94771 8.55228 7.5 8 7.5C7.44771 7.5 7 7.94772 7 8.5L7 11Z" fill="var(--openidea-fg-on-accent)"/><path d="M8 4C7.44771 4 7 4.44772 7 5C7 5.55228 7.44771 6 8 6C8.55228 6 9 5.55228 9 5C9 4.44772 8.55228 4 8 4Z" fill="var(--openidea-fg-on-accent)"/></svg></button>
+  <input type="search" id="oi-search" placeholder="搜索书签…" aria-label="搜索书签" autocomplete="off" autofocus>
+</div>
+<div id="oi-tooltip" role="tooltip" hidden></div>
 <div id="tree" class="oi-tree" role="tree" tabindex="0" aria-label="书签树"><div class="oi-placeholder">加载中…</div></div>
 <div id="menu" class="oi-menu" role="menu" hidden></div>
 <script>
@@ -262,6 +346,9 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
 
   const tree = document.getElementById('tree');
   const menu = document.getElementById('menu');
+  const toolbar = document.getElementById('toolbar');
+  const searchInput = document.getElementById('oi-search');
+  const tooltip = document.getElementById('oi-tooltip');
 
   /* ================================================================
    * 内联 SVG 图标（全部 currentColor 着色，不写死颜色）
@@ -287,7 +374,10 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
     byKey: new Map(),
     children: new Map(),
     rows: new Map(),
-    selectedKey: null
+    selectedKey: null,
+    searchQuery: '',      // 搜索框原始输入（trim 后为空 = 非搜索态）
+    searchVisible: null,  // 搜索态可见 key 集合；null 表示非搜索态
+    searchEmpty: null     // 「没有匹配的书签」占位元素
   };
 
   function buildModel(state) {
@@ -296,6 +386,9 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
     model.children = new Map();
     model.rows = new Map();
     model.selectedKey = typeof state.selected === 'string' ? state.selected : null;
+    model.searchQuery = typeof state.searchQuery === 'string' ? state.searchQuery : '';
+    model.searchVisible = null;
+    model.searchEmpty = null;
 
     const rawNodes = Array.isArray(state.nodes) ? state.nodes : [];
     for (const raw of rawNodes) {
@@ -340,14 +433,47 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
     }
 
     if (model.selectedKey !== null && !model.byKey.has(model.selectedKey)) model.selectedKey = null;
+    rebuildSearchVisibility();
   }
 
   function hasChildren(node) {
     return !!(node.hasChildren || (model.children.get(node.key) || []).length > 0);
   }
 
-  // 节点是否可见：从它往上每一级父节点都必须展开（根层永远可见）。
+  // 搜索态可见集合 = 命中节点 + 命中节点的全部后代 + 所有祖先，多个命中取并集。
+  // 每次搜索输入（以及初始构建）都会调用重建；空查询时 searchVisible = null，回退到原来的 expanded 可见性逻辑。
+  function rebuildSearchVisibility() {
+    const query = model.searchQuery.trim().toLowerCase();
+    model.searchVisible = null;
+    if (!query) return;
+
+    const visible = new Set();
+    for (const node of model.order) {
+      if (!node.name.toLowerCase().includes(query)) continue;
+      // 命中节点本身及它的全部后代都显示（不看后代名字，也不管原来是否展开）。
+      const stack = [node];
+      while (stack.length) {
+        const cur = stack.pop();
+        if (visible.has(cur.key)) continue;
+        visible.add(cur.key);
+        for (const kid of model.children.get(cur.key) || []) stack.push(kid);
+      }
+      // 命中的节点还要带上所有祖先做上下文。
+      const seen = new Set();
+      let parentKey = node.parent;
+      while (parentKey !== null && !seen.has(parentKey)) {
+        seen.add(parentKey);
+        visible.add(parentKey);
+        const parent = model.byKey.get(parentKey);
+        parentKey = parent ? parent.parent : null;
+      }
+    }
+    model.searchVisible = visible;
+  }
+
+  // 所有可见性判断的唯一入口：搜索态看 searchVisible 集合；否则从 node 往上每级父节点都必须展开。
   function isNodeVisible(node) {
+    if (model.searchVisible !== null) return model.searchVisible.has(node.key);
     const seen = new Set();
     let parentKey = node.parent;
     while (parentKey !== null && !seen.has(parentKey)) {
@@ -361,6 +487,30 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
 
   function visibleNodes() {
     return model.order.filter(isNodeVisible);
+  }
+
+  // 搜索态下不改 node.expanded：有可见子节点就当作「展开」显示，箭头 / aria-expanded 才与画面一致。
+  function isNodeExpandedForDisplay(node) {
+    if (model.searchVisible !== null) return hasVisibleChild(node);
+    return !!node.expanded;
+  }
+
+  function hasVisibleChild(node) {
+    for (const kid of model.children.get(node.key) || []) {
+      if (isNodeVisible(kid)) return true;
+    }
+    return false;
+  }
+
+  function firstVisibleChild(node) {
+    for (const kid of model.children.get(node.key) || []) {
+      if (isNodeVisible(kid)) return kid;
+    }
+    return null;
+  }
+
+  function isSearchActive() {
+    return model.searchVisible !== null;
   }
 
   /* ================================================================
@@ -420,11 +570,12 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
   function renderTree() {
     tree.textContent = '';
     model.rows.clear();
+    model.searchEmpty = null;
 
     if (model.order.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'oi-placeholder';
-      empty.textContent = '还没有书签';
+      empty.textContent = '还没有书签。在编辑器里按 Shift+Alt+D 添加。';
       tree.appendChild(empty);
       tree.removeAttribute('aria-activedescendant');
       return;
@@ -437,6 +588,17 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
       fragment.appendChild(row);
     }
     tree.appendChild(fragment);
+
+    // 搜索无命中时的占位（平时 hidden，refreshVisibility 按搜索态切换）。
+    const searchEmpty = document.createElement('div');
+    searchEmpty.id = 'oi-search-empty';
+    searchEmpty.className = 'oi-placeholder';
+    searchEmpty.setAttribute('role', 'status');
+    searchEmpty.textContent = '没有匹配的书签';
+    searchEmpty.hidden = true;
+    tree.appendChild(searchEmpty);
+    model.searchEmpty = searchEmpty;
+
     applySelection();
     refreshVisibility();
   }
@@ -447,10 +609,12 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
       const row = model.rows.get(node.key);
       if (!row) continue;
       row.hidden = !isNodeVisible(node);
-      row.classList.toggle('is-expanded', !!node.expanded);
-      if (hasChildren(node)) row.setAttribute('aria-expanded', node.expanded ? 'true' : 'false');
+      const expanded = isNodeExpandedForDisplay(node);
+      row.classList.toggle('is-expanded', expanded);
+      if (hasChildren(node)) row.setAttribute('aria-expanded', expanded ? 'true' : 'false');
       else row.removeAttribute('aria-expanded');
     }
+    if (model.searchEmpty) model.searchEmpty.hidden = !(model.searchVisible !== null && model.searchVisible.size === 0);
     syncActiveDescendant();
   }
 
@@ -481,9 +645,27 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
     return true;
   }
 
+  // 自动选中（高亮）第一个可见节点；不抢 DOM 焦点，输入框还能继续打字。
+  // options.scroll === false 时不滚动（init 里刚 restoreScroll，滚动会把它冲掉）。
+  function selectFirstVisibleNode(options) {
+    const opt = options || {};
+    const first = visibleNodes()[0];
+    if (!first) {
+      // 没有可见项（搜索无命中）：清掉旧选中并重画，不发 select null 消息。
+      model.selectedKey = null;
+      applySelection();
+      return false;
+    }
+    selectNode(first.key, { notify: true });
+    const row = model.rows.get(first.key);
+    if (row && opt.scroll !== false) row.scrollIntoView({ block: 'nearest' });
+    return true;
+  }
+
   // 本地立即改展开态并刷新显示，再通知宿主（不等 Rust 刷新）。
   function setExpanded(node, expanded) {
     if (!node || !hasChildren(node) || node.expanded === expanded) return;
+    if (isSearchActive()) return; // 搜索态显示由过滤结果决定，不改真实的展开状态
     node.expanded = expanded;
     refreshVisibility();
     post({ type: expanded ? 'expand' : 'collapse', key: node.key });
@@ -504,6 +686,7 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
 
   function onTreeScroll() {
     closeMenu();
+    hideTooltip();
     if (scrollTimer) return;
     scrollTimer = setTimeout(function () {
       scrollTimer = 0;
@@ -931,20 +1114,25 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
     selectNode(node.key, { notify: true, evenIfSame: true });
   }
 
-  function onTreeDblClick(e) {
-    if (suppressClick) return;
-    const target = e.target instanceof Element ? e.target : null;
-    if (!target || target.closest('button.oi-twisty')) return;
-    const row = target.closest('.oi-row');
-    if (!row) return;
-    const node = model.byKey.get(row.dataset.key);
-    if (!node) return;
+  // 双击与回车共用同一条激活路径：书签发 activate，分组切换展开态。
+  // 隐藏节点（被搜索过滤掉）不能激活：搜索无结果时可能还留着旧选中。
+  function activateNode(node) {
+    if (!node || !isNodeVisible(node)) return;
     if (node.kind === 'bookmark') {
       post({ type: 'activate', key: node.key });
     } else {
       // 双击分组：像目录一样展开/收起（有子节点时才能切换）。
       setExpanded(node, !node.expanded);
     }
+  }
+
+  function onTreeDblClick(e) {
+    if (suppressClick) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target || target.closest('button.oi-twisty')) return;
+    const row = target.closest('.oi-row');
+    if (!row) return;
+    activateNode(model.byKey.get(row.dataset.key));
   }
 
   // 选中项被折叠隐藏（不在 visible 里）时，按全序找同方向最近的可见节点；
@@ -994,8 +1182,8 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
       e.preventDefault();
       if (!node) return;
       if (hasChildren(node)) {
-        if (!node.expanded) { setExpanded(node, true); return; }
-        const first = (model.children.get(node.key) || [])[0];
+        if (!isNodeExpandedForDisplay(node)) { setExpanded(node, true); return; }
+        const first = firstVisibleChild(node);
         if (first) {
           selectNode(first.key, { notify: true });
           const row = model.rows.get(first.key);
@@ -1007,7 +1195,7 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
       if (!node) return;
-      if (hasChildren(node) && node.expanded) { setExpanded(node, false); return; }
+      if (!isSearchActive() && hasChildren(node) && node.expanded) { setExpanded(node, false); return; }
       if (node.parent !== null) {
         selectNode(node.parent, { notify: true });
         const row = model.rows.get(node.parent);
@@ -1016,13 +1204,27 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
       return;
     }
     if (e.key === 'Enter') {
-      if (node && node.kind === 'bookmark') { e.preventDefault(); post({ type: 'activate', key: node.key }); }
+      if (node) { e.preventDefault(); activateNode(node); }
     }
   }
 
+  // 无 allow 的 sandbox iframe 会被浏览器拦掉自动 focus：document.activeElement
+  // 仍是 body 时，第一次敲可打印字符/退格就是用户手势，可以合法把焦点移到搜索框，
+  // 浏览器随后会把这个字符按默认行为送进刚聚焦的输入框。
+  function focusSearchOnFirstTyping(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key.length !== 1 && e.key !== 'Backspace') return;
+    const active = document.activeElement;
+    // 允许：页面空白（body/documentElement）和刚点过的树；输入框、工具栏按钮等保持原样。
+    if (active !== document.body && active !== document.documentElement && active !== tree) return;
+    focusSearchInput();
+  }
+
   function onGlobalKeyDown(e) {
+    focusSearchOnFirstTyping(e);
     if (e.key !== 'Escape') return;
     let handled = false;
+    if (!tooltip.hidden) { hideTooltip(); handled = true; }
     if (drag.key !== null) { cancelDrag(); handled = true; }
     if (!menu.hidden) { closeMenu(); handled = true; }
     if (handled) e.preventDefault();
@@ -1030,7 +1232,102 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
 
   function onWindowBlur() {
     closeMenu();
+    hideTooltip();
     if (drag.key !== null) cancelDrag();
+  }
+
+  // 轻量自绘 tooltip：取代浏览器原生 title（原生提示要等几百毫秒才出现）。
+  let tooltipButton = null;
+
+  function hideTooltip() {
+    if (!tooltip.hidden) tooltip.hidden = true;
+    if (tooltipButton) {
+      tooltipButton.removeAttribute('aria-describedby');
+      tooltipButton = null;
+    }
+  }
+
+  function showTooltip(button) {
+    const text = button && button.dataset.tooltip;
+    if (!text) { hideTooltip(); return; }
+    if (tooltipButton && tooltipButton !== button) tooltipButton.removeAttribute('aria-describedby');
+    tooltipButton = button;
+    button.setAttribute('aria-describedby', 'oi-tooltip');
+    tooltip.textContent = text;
+    tooltip.hidden = false;
+    const rect = button.getBoundingClientRect();
+    const tip = tooltip.getBoundingClientRect();
+    const margin = 4;
+    const vw = document.documentElement.clientWidth;
+    const vh = document.documentElement.clientHeight;
+    let left = rect.left + (rect.width - tip.width) / 2;
+    left = Math.min(Math.max(left, margin), Math.max(margin, vw - margin - tip.width));
+    let top = rect.bottom + margin;
+    if (top + tip.height > vh - margin) top = rect.top - margin - tip.height;
+    top = Math.min(Math.max(top, margin), Math.max(margin, vh - margin - tip.height));
+    tooltip.style.left = Math.round(left) + 'px';
+    tooltip.style.top = Math.round(top) + 'px';
+  }
+
+  // e.target 可能是按钮里的 svg/path，统一向上找到所属的工具栏按钮。
+  function toolbarButtonOf(target) {
+    return target instanceof Element ? target.closest('button[data-toolbar-action]') : null;
+  }
+
+  function onToolbarPointerOver(e) {
+    const button = toolbarButtonOf(e.target);
+    if (button) showTooltip(button);
+  }
+
+  function onToolbarPointerOut(e) {
+    const from = toolbarButtonOf(e.target);
+    if (!from) return;
+    const to = toolbarButtonOf(e.relatedTarget);
+    if (to === from) return;
+    hideTooltip();
+  }
+
+  function onToolbarFocusIn(e) {
+    const button = toolbarButtonOf(e.target);
+    if (button) showTooltip(button);
+  }
+
+  function onToolbarFocusOut() { hideTooltip(); }
+
+  // 工具栏按钮：只把 action 原样发给宿主，由 Rust 侧执行对应操作。
+  function onToolbarClick(e) {
+    const button = toolbarButtonOf(e.target);
+    if (!button) return;
+    hideTooltip();
+    post({ type: 'toolbar', action: button.dataset.toolbarAction });
+  }
+
+  // 搜索框输入：更新前端过滤（全在前端，不刷新），并把关键词写给宿主。
+  // 输入法组合中（isComposing）不过滤，等 compositionend 后再按上屏的最终文本过滤。
+  function onSearchInput(e) {
+    if (e && e.isComposing) return;
+    model.searchQuery = searchInput.value;
+    rebuildSearchVisibility();
+    refreshVisibility();
+    post({ type: 'search', query: searchInput.value });
+    selectFirstVisibleNode();
+  }
+
+  // 搜索框聚焦时：回车执行当前选中项；上下切换选中；Esc 清空搜索并恢复。
+  function onSearchKeyDown(e) {
+    if (e.isComposing || e.keyCode === 229) return; // 输入法组合中，回车/方向键留给输入法
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      activateNode(model.byKey.get(model.selectedKey));
+      return;
+    }
+    if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(1); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); moveSelection(-1); return; }
+    if (e.key === 'Escape' && searchInput.value) {
+      e.preventDefault();
+      searchInput.value = '';
+      onSearchInput();
+    }
   }
 
   /* ================================================================
@@ -1050,11 +1347,22 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
     window.addEventListener('keydown', onGlobalKeyDown);
     window.addEventListener('blur', onWindowBlur);
     window.addEventListener('resize', closeMenu);
+    window.addEventListener('resize', hideTooltip);
+    window.addEventListener('scroll', hideTooltip, true);
 
     document.addEventListener('pointerdown', onDocumentPointerDown, true);
     document.addEventListener('contextmenu', onDocumentContextMenu);
     menu.addEventListener('click', onMenuClick);
     menu.addEventListener('keydown', onMenuKeyDown);
+
+    toolbar.addEventListener('click', onToolbarClick);
+    toolbar.addEventListener('pointerover', onToolbarPointerOver);
+    toolbar.addEventListener('pointerout', onToolbarPointerOut);
+    toolbar.addEventListener('focusin', onToolbarFocusIn);
+    toolbar.addEventListener('focusout', onToolbarFocusOut);
+    searchInput.addEventListener('input', onSearchInput);
+    searchInput.addEventListener('keydown', onSearchKeyDown);
+    searchInput.addEventListener('compositionend', onSearchInput);
   }
 
   function showError() {
@@ -1064,6 +1372,26 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
     box.setAttribute('role', 'alert');
     box.textContent = '书签面板加载失败，请点击工具栏的刷新按钮重试';
     tree.appendChild(box);
+  }
+
+  // 真实 IDE 里页面在 iframe 中，同步 focus 可能因容器尚未就绪而失效；
+  // 先 window.focus()，再在 load / 下一帧 / 宏任务里重试输入框 focus（不回滚滚动）。
+  function focusSearchInput() {
+    try { window.focus(); } catch (focusErr) {}
+    try {
+      searchInput.focus({ preventScroll: true });
+    } catch (focusErr) {
+      searchInput.focus();
+    }
+  }
+
+  function scheduleSearchFocus() {
+    const retry = function () { focusSearchInput(); };
+    retry();
+    if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(retry);
+    window.setTimeout(retry, 0);
+    if (document.readyState === 'complete') retry();
+    else window.addEventListener('load', retry, { once: true });
   }
 
   function init() {
@@ -1076,6 +1404,15 @@ window.__OI_STATE__ = /*__OI_STATE__*/null;
       buildModel(state);
       renderTree();
       restoreScroll(state.scrollTop);
+      const selected = model.byKey.get(model.selectedKey);
+      if (!selected || !isNodeVisible(selected)) selectFirstVisibleNode({ scroll: false });
+      searchInput.value = model.searchQuery;
+      const hintButton = toolbar.querySelector('[data-toolbar-action="gitignore-hint"]');
+      if (hintButton && typeof state.gitignoreHint === 'string' && state.gitignoreHint) {
+        hintButton.dataset.tooltip = state.gitignoreHint;
+        hintButton.setAttribute('aria-label', state.gitignoreHint);
+      }
+      scheduleSearchFocus();
     } catch (err) {
       console.error('[oi-bookmark] 初始化书签树失败', err);
       showError();

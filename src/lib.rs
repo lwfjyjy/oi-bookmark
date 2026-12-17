@@ -86,6 +86,8 @@ pub struct BookmarkPlugin {
     pub(crate) scan: ScanScope,
     /// 自绘 HTML 树上次报来的滚动位置（刷新重载 iframe 后据此恢复）。
     pub(crate) tree_scroll: u32,
+    /// 自绘 HTML 树顶部搜索框的查询词（前端回传，重绘时放进 tree_state 回显）。
+    pub(crate) tree_search: String,
 }
 
 /// 「失效标记」的扫描范围。
